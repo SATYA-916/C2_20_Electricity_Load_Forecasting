@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TechBharat C2-20 | Electricity Load Forecasting</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-alt: #0b1324;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-strong: #0284c7;
+      --success: #34d399;
+      --warning: #fbbf24;
+      --danger: #f87171;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 24px 16px 48px;
+    }
+
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      display: grid;
+      gap: 20px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    header h1 {
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    header p {
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .badge {
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 16px;
+      align-items: end;
+    }
+
+    .field label {
+      display: block;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+
+    .field input {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 0.95rem;
+      outline: none;
+    }
+
+    .field input:focus {
+      border-color: var(--accent);
+    }
+
+    button.primary {
+      padding: 11px 20px;
+      border: none;
+      border-radius: 8px;
+      background: var(--accent-strong);
+      color: #ffffff;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease;
+      height: 42px;
+    }
+
+    button.primary:hover {
+      background: #0369a1;
+    }
+
+    button.primary:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .meta-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-top: 14px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .meta-bar strong {
+      color: var(--text);
+    }
+
+    .error-msg {
+      margin-top: 12px;
+      color: var(--danger);
+      font-size: 0.9rem;
+      display: none;
+    }
+
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+
+    .summary-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      display: grid;
+      gap: 8px;
+    }
+
+    .summary-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .level-name {
+      font-weight: 700;
+      font-size: 1rem;
+    }
+
+    .model-pill {
+      font-size: 0.72rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(52, 211, 153, 0.14);
+      color: var(--success);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+    }
+
+    .metric-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+
+    .metric-row strong {
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .chart-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .tab-btn {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--muted);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .chart-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    svg#loadChart {
+      width: 100%;
+      min-width: 560px;
+      height: 240px;
+      display: block;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    th, td {
+      padding: 9px 12px;
+      text-align: right;
+      border-bottom: 1px solid var(--border);
+    }
+
+    th:first-child, td:first-child {
+      text-align: left;
+    }
+
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    tbody tr:hover {
+      background: rgba(148, 163, 184, 0.07);
+    }
+
+    .peak-cell {
+      color: var(--warning);
+      font-weight: 700;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>TechBharat C2-20 Electricity Load Forecast</h1>
+        <p>24-hour hierarchical load prediction across Consumer, DT, Feeder, and Substation levels</p>
+      </div>
+      <span class="badge">5-Feature Deployment Models</span>
+    </header>
+
+    <section class="card">
+      <form id="predictForm" class="form-grid">
+        <div class="field">
+          <label for="dateInput">Forecast Date</label>
+          <input id="dateInput" type="date" value="2026-12-10" required />
+        </div>
+        <div class="field">
+          <label for="tempInput">Temperature (°C)</label>
+          <input id="tempInput" type="number" step="0.1" min="-60" max="70" value="30.0" required />
+        </div>
+        <button id="predictBtn" class="primary" type="submit">Predict 24-Hour Load</button>
+      </form>
+      <div id="metaBar" class="meta-bar"></div>
+      <div id="errorMsg" class="error-msg"></div>
+    </section>
+
+    <section id="summaryGrid" class="summary-grid"></section>
+
+    <section class="card">
+      <div class="chart-header">
+        <h2 style="font-size: 1.05rem;">24-Hour Load Profile</h2>
+        <div id="levelTabs" class="tabs"></div>
+      </div>
+      <div class="chart-wrap">
+        <svg id="loadChart" viewBox="0 0 800 240" preserveAspectRatio="none"></svg>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 style="font-size: 1.05rem; margin-bottom: 12px;">Hourly Predictions (kW)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Hour</th>
+              <th>Consumer (kW)</th>
+              <th>DT (kW)</th>
+              <th>Feeder (kW)</th>
+              <th>Substation (kW)</th>
+            </tr>
+          </thead>
+          <tbody id="hourlyBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const LEVELS = ["Consumer", "DT", "Feeder", "Substation"];
+    let activeLevel = "Substation";
+    let lastResult = null;
+
+    const form = document.getElementById("predictForm");
+    const dateInput = document.getElementById("dateInput");
+    const tempInput = document.getElementById("tempInput");
+    const predictBtn = document.getElementById("predictBtn");
+    const errorMsg = document.getElementById("errorMsg");
+    const metaBar = document.getElementById("metaBar");
+    const summaryGrid = document.getElementById("summaryGrid");
+    const levelTabs = document.getElementById("levelTabs");
+    const hourlyBody = document.getElementById("hourlyBody");
+    const loadChart = document.getElementById("loadChart");
+
+    function renderTabs() {
+      levelTabs.innerHTML = "";
+      LEVELS.forEach((level) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "tab-btn" + (level === activeLevel ? " active" : "");
+        btn.textContent = level;
+        btn.addEventListener("click", () => {
+          activeLevel = level;
+          renderTabs();
+          if (lastResult) renderChart(lastResult);
+        });
+        levelTabs.appendChild(btn);
+      });
+    }
+
+    function renderSummary(data) {
+      metaBar.innerHTML = `
+        <span>Date: <strong>${data.formatted_date}</strong> (${data.day_of_week})</span>
+        <span>Day Type: <strong>${data.is_weekend ? "Weekend" : "Weekday"}</strong></span>
+        <span>Temperature: <strong>${data.temperature_C.toFixed(1)} °C</strong></span>
+      `;
+
+      summaryGrid.innerHTML = data.summary
+        .map(
+          (item) => `
+          <div class="summary-card">
+            <div class="summary-card-head">
+              <span class="level-name">${item.level}</span>
+              <span class="model-pill">${item.deployment_model}</span>
+            </div>
+            <div class="metric-row">
+              <span>Total Energy</span>
+              <strong>${item.total_energy_kWh.toLocaleString()} kWh</strong>
+            </div>
+            <div class="metric-row">
+              <span>Peak Load</span>
+              <strong>${item.peak_load_kW.toLocaleString()} kW</strong>
+            </div>
+            <div class="metric-row">
+              <span>Peak Hour</span>
+              <strong>${String(item.peak_hour).padStart(2, "0")}:00</strong>
+            </div>
+            <div class="metric-row">
+              <span>Val MAE / WAPE</span>
+              <strong>${item.MAE} / ${item.WAPE}%</strong>
+            </div>
+          </div>
+        `
+        )
+        .join("");
+    }
+
+    function renderChart(data) {
+      const series = data.predictions[activeLevel] || [];
+      if (!series.length) return;
+
+      const values = series.map((d) => d.predicted_load_kW);
+      const maxVal = Math.max(...values);
+      const minVal = Math.min(...values);
+      const padMin = Math.max(0, minVal * 0.9);
+      const span = Math.max(maxVal - padMin, 0.01);
+
+      const width = 800;
+      const height = 240;
+      const padL = 56;
+      const padR = 20;
+      const padT = 20;
+      const padB = 34;
+      const plotW = width - padL - padR;
+      const plotH = height - padT - padB;
+
+      const xPos = (h) => padL + (h / 23) * plotW;
+      const yPos = (v) => padT + plotH - ((v - padMin) / span) * plotH;
+
+      const points = series.map((d) => `${xPos(d.hour).toFixed(1)},${yPos(d.predicted_load_kW).toFixed(1)}`).join(" ");
+      const areaPoints = `${xPos(0).toFixed(1)},${(padT + plotH).toFixed(1)} ${points} ${xPos(23).toFixed(1)},${(padT + plotH).toFixed(1)}`;
+      const peakItem = series.reduce((best, cur) => (cur.predicted_load_kW > best.predicted_load_kW ? cur : best), series[0]);
+
+      let gridLines = "";
+      for (let i = 0; i <= 4; i++) {
+        const val = padMin + (span * i) / 4;
+        const y = yPos(val).toFixed(1);
+        gridLines += `
+          <line x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" stroke="#334155" stroke-dasharray="3 3" />
+          <text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" fill="#94a3b8" font-size="11">${val.toFixed(val >= 100 ? 0 : 2)}</text>
+        `;
+      }
+
+      let xLabels = "";
+      for (let h = 0; h < 24; h += 3) {
+        xLabels += `<text x="${xPos(h).toFixed(1)}" y="${height - 10}" text-anchor="middle" fill="#94a3b8" font-size="11">${String(h).padStart(2, "0")}:00</text>`;
+      }
+
+      const dots = series
+        .map((d) => {
+          const isPeak = d.hour === peakItem.hour;
+          return `<circle cx="${xPos(d.hour).toFixed(1)}" cy="${yPos(d.predicted_load_kW).toFixed(1)}" r="${isPeak ? 5 : 3}" fill="${isPeak ? "#fbbf24" : "#38bdf8"}"><title>${String(d.hour).padStart(2, "0")}:00 — ${d.predicted_load_kW} kW</title></circle>`;
+        })
+        .join("");
+
+      loadChart.innerHTML = `
+        <defs>
+          <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.35" />
+            <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02" />
+          </linearGradient>
+        </defs>
+        ${gridLines}
+        ${xLabels}
+        <polygon points="${areaPoints}" fill="url(#areaGrad)" />
+        <polyline fill="none" stroke="#38bdf8" stroke-width="2.5" points="${points}" />
+        ${dots}
+      `;
+    }
+
+    function renderTable(data) {
+      const peakByLevel = {};
+      data.summary.forEach((s) => {
+        peakByLevel[s.level] = s.peak_hour;
+      });
+
+      hourlyBody.innerHTML = data.hourly_table
+        .map(
+          (row) => `
+          <tr>
+            <td>${String(row.hour).padStart(2, "0")}:00</td>
+            <td class="${peakByLevel.Consumer === row.hour ? "peak-cell" : ""}">${row.Consumer.toFixed(2)}</td>
+            <td class="${peakByLevel.DT === row.hour ? "peak-cell" : ""}">${row.DT.toFixed(2)}</td>
+            <td class="${peakByLevel.Feeder === row.hour ? "peak-cell" : ""}">${row.Feeder.toFixed(2)}</td>
+            <td class="${peakByLevel.Substation === row.hour ? "peak-cell" : ""}">${row.Substation.toFixed(2)}</td>
+          </tr>
+        `
+        )
+        .join("");
+    }
+
+    async function runPrediction() {
+      errorMsg.style.display = "none";
+      predictBtn.disabled = true;
+      predictBtn.textContent = "Predicting...";
+
+      try {
+        const res = await fetch("/predict", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            date: dateInput.value,
+            temperature: parseFloat(tempInput.value),
+          }),
+        });
+
+        const payload = await res.json();
+        if (!res.ok) {
+          throw new Error(payload.detail || "Prediction request failed");
+        }
+
+        lastResult = payload;
+        renderSummary(payload);
+        renderChart(payload);
+        renderTable(payload);
+      } catch (err) {
+        errorMsg.textContent = err.message || "Unable to fetch predictions.";
+        errorMsg.style.display = "block";
+      } finally {
+        predictBtn.disabled = false;
+        predictBtn.textContent = "Predict 24-Hour Load";
+      }
+    }
+
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      runPrediction();
+    });
+
+    renderTabs();
+    runPrediction();
+  </script>
+</body>
+</html>

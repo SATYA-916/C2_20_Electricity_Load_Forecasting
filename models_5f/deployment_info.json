@@ -1,0 +1,10 @@
+{
+  "features": [
+    "hour",
+    "weekday",
+    "month",
+    "is_weekend",
+    "temperature_C"
+  ],
+  "input": "date and temperature"
+}

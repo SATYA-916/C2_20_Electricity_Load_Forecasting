@@ -1,0 +1,5 @@
+level,deployment_model,MAE,WAPE
+Consumer,XGBoost,0.8287,63.85
+DT,XGBoost,15.273,57.12
+Feeder,XGBoost,46.8657,57.28
+Substation,Random Forest,140.2477,56.29
