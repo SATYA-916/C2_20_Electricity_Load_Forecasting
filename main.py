@@ -1,7 +1,10 @@
 from datetime import date as dt_date
+import http.client
 import json
 from pathlib import Path
-from typing import Dict, List, Literal, Optional
+import threading
+import time
+from typing import Dict, List, Literal, Optional, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -204,11 +207,24 @@ app = FastAPI(
 )
 
 
+WEATHER_CACHE_TTL_SECONDS = 900
+_WEATHER_CACHE: Dict[Tuple[float, float, str], Tuple[float, List[float]]] = {}
+_WEATHER_CACHE_LOCK = threading.Lock()
+
+
 def fetch_open_meteo_hourly_temperatures(
     latitude: float, longitude: float, target_date: dt_date
 ) -> List[float]:
-    """Fetch 24 hourly temperatures (Asia/Kolkata) from Open-Meteo for the given coordinates and date."""
+    """Fetch 24 hourly temperatures (Asia/Kolkata) from Open-Meteo with caching and retry."""
     date_str = target_date.isoformat()
+    cache_key = (round(latitude, 4), round(longitude, 4), date_str)
+    now = time.monotonic()
+
+    with _WEATHER_CACHE_LOCK:
+        cached = _WEATHER_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < WEATHER_CACHE_TTL_SECONDS:
+            return list(cached[1])
+
     params = urllib.parse.urlencode(
         {
             "latitude": latitude,
@@ -220,26 +236,52 @@ def fetch_open_meteo_hourly_temperatures(
         }
     )
     url = f"{OPEN_METEO_URL}?{params}"
+    headers = {
+        "User-Agent": "TechBharat-LoadForecast/1.1",
+        "Accept": "application/json",
+        "Connection": "close",
+    }
 
-    try:
-        with urllib.request.urlopen(url, timeout=10) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raw_body = exc.read().decode("utf-8", errors="replace")
-        reason = f"HTTP {exc.code}"
+    payload = None
+    last_exc: Optional[Exception] = None
+    backoff_seconds = (0.3, 0.8)
+
+    for attempt in range(3):
+        request = urllib.request.Request(url, headers=headers)
         try:
-            err_json = json.loads(raw_body)
-            if isinstance(err_json, dict) and err_json.get("reason"):
-                reason = str(err_json["reason"])
-        except json.JSONDecodeError:
-            pass
-        raise WeatherAPIError(f"Open-Meteo returned an error ({reason}).") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            raw_body = exc.read().decode("utf-8", errors="replace")
+            reason = f"HTTP {exc.code}"
+            try:
+                err_json = json.loads(raw_body)
+                if isinstance(err_json, dict) and err_json.get("reason"):
+                    reason = str(err_json["reason"])
+            except json.JSONDecodeError:
+                pass
+            # Retry only transient upstream HTTP errors (429 / 5xx); fail fast on 4xx like bad date range.
+            if exc.code in (429, 500, 502, 503, 504) and attempt < 2:
+                last_exc = WeatherAPIError(f"Open-Meteo returned an error ({reason}).")
+                time.sleep(backoff_seconds[attempt])
+                continue
+            raise WeatherAPIError(f"Open-Meteo returned an error ({reason}).") from exc
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(backoff_seconds[attempt])
+                continue
+            raise WeatherAPIError(
+                f"Unable to reach Open-Meteo weather service ({exc})."
+            ) from exc
+        except json.JSONDecodeError as exc:
+            raise WeatherAPIError("Invalid JSON response received from Open-Meteo.") from exc
+
+    if payload is None:
         raise WeatherAPIError(
-            f"Unable to reach Open-Meteo weather service ({exc})."
-        ) from exc
-    except json.JSONDecodeError as exc:
-        raise WeatherAPIError("Invalid JSON response received from Open-Meteo.") from exc
+            f"Unable to reach Open-Meteo weather service ({last_exc})."
+        )
 
     hourly = payload.get("hourly") if isinstance(payload, dict) else None
     temps = hourly.get("temperature_2m") if isinstance(hourly, dict) else None
@@ -250,7 +292,10 @@ def fetch_open_meteo_hourly_temperatures(
     if any(value is None for value in temps_24):
         raise WeatherAPIError("Open-Meteo returned incomplete hourly temperature values.")
 
-    return [round(float(value), 2) for value in temps_24]
+    result = [round(float(value), 2) for value in temps_24]
+    with _WEATHER_CACHE_LOCK:
+        _WEATHER_CACHE[cache_key] = (time.monotonic(), result)
+    return list(result)
 
 
 def build_day_features(
