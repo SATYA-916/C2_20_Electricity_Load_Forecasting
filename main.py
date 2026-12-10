@@ -277,7 +277,8 @@ def predict(payload: PredictRequest):
 
     for level in target_levels:
         raw_pred = MODELS[level].predict(input_df)
-        rounded_pred = [round(float(val), 2) for val in raw_pred]
+        clipped_pred = np.clip(raw_pred, 0.0, None)
+        rounded_pred = [round(float(val), 2) for val in clipped_pred]
         hourly_matrix[level] = rounded_pred
         predictions[level] = [
             {
@@ -288,7 +289,7 @@ def predict(payload: PredictRequest):
             for hour in range(24)
         ]
 
-        peak_hour = int(np.argmax(raw_pred))
+        peak_hour = int(np.argmax(clipped_pred))
         winner_meta = WINNERS.get(level, {})
         summary.append(
             {
@@ -296,8 +297,8 @@ def predict(payload: PredictRequest):
                 "deployment_model": winner_meta.get("deployment_model", "Unknown"),
                 "MAE": winner_meta.get("MAE"),
                 "WAPE": winner_meta.get("WAPE"),
-                "total_energy_kWh": round(float(np.sum(raw_pred)), 2),
-                "peak_load_kW": round(float(np.max(raw_pred)), 2),
+                "total_energy_kWh": round(float(np.sum(clipped_pred)), 2),
+                "peak_load_kW": round(float(np.max(clipped_pred)), 2),
                 "peak_hour": peak_hour,
             }
         )
