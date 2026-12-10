@@ -1,13 +1,16 @@
 from datetime import date as dt_date
 import json
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Literal, Optional
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import joblib
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -21,16 +24,64 @@ MODEL_FILES = {
     "Substation": "substation_deployment_model.joblib",
 }
 
+VIZAG_TIMEZONE = "Asia/Kolkata"
+OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+
+VIZAG_BLOCKS: Dict[str, Dict[str, object]] = {
+    "mvp_colony": {
+        "id": "mvp_colony",
+        "name": "MVP Colony",
+        "latitude": 17.7414,
+        "longitude": 83.3387,
+    },
+    "gajuwaka": {
+        "id": "gajuwaka",
+        "name": "Gajuwaka",
+        "latitude": 17.7000,
+        "longitude": 83.2167,
+    },
+    "madhurawada": {
+        "id": "madhurawada",
+        "name": "Madhurawada",
+        "latitude": 17.8017,
+        "longitude": 83.3533,
+    },
+    "pendurthi": {
+        "id": "pendurthi",
+        "name": "Pendurthi",
+        "latitude": 17.8214,
+        "longitude": 83.2066,
+    },
+    "bheemunipatnam": {
+        "id": "bheemunipatnam",
+        "name": "Bheemunipatnam",
+        "latitude": 17.9075,
+        "longitude": 83.4270,
+    },
+}
+
+
+class WeatherAPIError(Exception):
+    """Raised when Open-Meteo weather data cannot be retrieved or parsed."""
+
 
 class PredictRequest(BaseModel):
     """Input payload for 24-hour hierarchical electricity load forecasting."""
 
     date: dt_date = Field(..., description="Target forecast date in YYYY-MM-DD format")
-    temperature: float = Field(
-        ...,
+    level: Literal["Consumer", "DT", "Feeder", "Substation", "All"] = Field(
+        default="All",
+        description="Target level; Consumer uses Vizag block hourly weather from Open-Meteo",
+    )
+    block_id: Optional[str] = Field(
+        default=None,
+        description="Vizag block identifier used for Consumer-level Open-Meteo weather",
+    )
+    temperature: Optional[float] = Field(
+        default=None,
         ge=-60.0,
         le=70.0,
-        description="Temperature in Celsius applied across all 24 hours of the target date",
+        description="Manual temperature in Celsius (used for non-Consumer levels or Consumer fallback)",
     )
 
 
@@ -60,14 +111,66 @@ MODELS, FEATURES_5, WINNERS, DEPLOYMENT_INFO = load_artifacts()
 app = FastAPI(
     title="TechBharat C2-20 Electricity Load Forecasting API",
     description="24-hour electricity load forecasting across Consumer, DT, Feeder, and Substation levels.",
-    version="1.0.0",
+    version="1.1.0",
 )
 
 
+def fetch_open_meteo_hourly_temperatures(
+    latitude: float, longitude: float, target_date: dt_date
+) -> List[float]:
+    """Fetch 24 hourly temperatures (Asia/Kolkata) from Open-Meteo for the given coordinates and date."""
+    date_str = target_date.isoformat()
+    params = urllib.parse.urlencode(
+        {
+            "latitude": latitude,
+            "longitude": longitude,
+            "hourly": "temperature_2m",
+            "timezone": VIZAG_TIMEZONE,
+            "start_date": date_str,
+            "end_date": date_str,
+        }
+    )
+    url = f"{OPEN_METEO_URL}?{params}"
+
+    try:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raw_body = exc.read().decode("utf-8", errors="replace")
+        reason = f"HTTP {exc.code}"
+        try:
+            err_json = json.loads(raw_body)
+            if isinstance(err_json, dict) and err_json.get("reason"):
+                reason = str(err_json["reason"])
+        except json.JSONDecodeError:
+            pass
+        raise WeatherAPIError(f"Open-Meteo returned an error ({reason}).") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise WeatherAPIError(
+            f"Unable to reach Open-Meteo weather service ({exc})."
+        ) from exc
+    except json.JSONDecodeError as exc:
+        raise WeatherAPIError("Invalid JSON response received from Open-Meteo.") from exc
+
+    hourly = payload.get("hourly") if isinstance(payload, dict) else None
+    temps = hourly.get("temperature_2m") if isinstance(hourly, dict) else None
+    if not isinstance(temps, list) or len(temps) < 24:
+        raise WeatherAPIError("Open-Meteo did not return 24 hourly temperature values.")
+
+    temps_24 = temps[:24]
+    if any(value is None for value in temps_24):
+        raise WeatherAPIError("Open-Meteo returned incomplete hourly temperature values.")
+
+    return [round(float(value), 2) for value in temps_24]
+
+
 def build_day_features(
-    target_date: dt_date, temperature: float, features: List[str]
+    target_date: dt_date, hourly_temperatures: List[float], features: List[str]
 ) -> pd.DataFrame:
     """Create the 24-hour feature matrix matching the training pipeline."""
+    if len(hourly_temperatures) != 24:
+        raise ValueError("hourly_temperatures must contain exactly 24 values")
+
     target_day = pd.Timestamp(target_date)
     rows = []
     for hour in range(24):
@@ -78,7 +181,7 @@ def build_day_features(
                 "weekday": moment.weekday(),
                 "month": moment.month,
                 "is_weekend": int(moment.weekday() >= 5),
-                "temperature_C": float(temperature),
+                "temperature_C": float(hourly_temperatures[hour]),
             }
         )
     return pd.DataFrame(rows)[features]
@@ -112,22 +215,76 @@ def model_info():
     }
 
 
+@app.get("/blocks")
+def list_blocks():
+    """Return supported Vizag areas with accurate latitude and longitude coordinates."""
+    return {
+        "timezone": VIZAG_TIMEZONE,
+        "blocks": list(VIZAG_BLOCKS.values()),
+    }
+
+
 @app.post("/predict")
 def predict(payload: PredictRequest):
-    """Predict 24-hour load curves and daily summaries for all four hierarchy levels."""
-    input_df = build_day_features(payload.date, payload.temperature, FEATURES_5)
+    """Predict 24-hour load curves using Open-Meteo hourly temperatures for Consumer or manual temperature."""
+    block_info = None
+    weather_source = "manual"
+    target_levels = LEVELS if payload.level == "All" else [payload.level]
+
+    if payload.level == "Consumer" or (payload.block_id is not None and payload.temperature is None):
+        if not payload.block_id or payload.block_id not in VIZAG_BLOCKS:
+            raise HTTPException(
+                status_code=400,
+                detail="Please select a valid Vizag block for Consumer-level prediction.",
+            )
+        block_info = VIZAG_BLOCKS[payload.block_id]
+
+        if payload.temperature is None:
+            try:
+                hourly_temperatures = fetch_open_meteo_hourly_temperatures(
+                    float(block_info["latitude"]),
+                    float(block_info["longitude"]),
+                    payload.date,
+                )
+                weather_source = "open_meteo"
+            except WeatherAPIError as exc:
+                return JSONResponse(
+                    status_code=502,
+                    content={
+                        "detail": f"Weather API failed for {block_info['name']} on {payload.date.isoformat()}: {exc}",
+                        "weather_error": True,
+                        "fallback_required": True,
+                        "block": block_info,
+                    },
+                )
+        else:
+            hourly_temperatures = [round(float(payload.temperature), 2)] * 24
+            weather_source = "manual_fallback"
+    else:
+        if payload.temperature is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Manual temperature is required for non-Consumer levels.",
+            )
+        hourly_temperatures = [round(float(payload.temperature), 2)] * 24
+
+    input_df = build_day_features(payload.date, hourly_temperatures, FEATURES_5)
     target_ts = pd.Timestamp(payload.date)
 
     summary = []
     predictions: Dict[str, List[Dict[str, float]]] = {}
     hourly_matrix: Dict[str, List[float]] = {}
 
-    for level in LEVELS:
+    for level in target_levels:
         raw_pred = MODELS[level].predict(input_df)
         rounded_pred = [round(float(val), 2) for val in raw_pred]
         hourly_matrix[level] = rounded_pred
         predictions[level] = [
-            {"hour": hour, "predicted_load_kW": rounded_pred[hour]}
+            {
+                "hour": hour,
+                "temperature_C": hourly_temperatures[hour],
+                "predicted_load_kW": rounded_pred[hour],
+            }
             for hour in range(24)
         ]
 
@@ -145,23 +302,29 @@ def predict(payload: PredictRequest):
             }
         )
 
-    hourly_table = [
-        {
+    hourly_table = []
+    for hour in range(24):
+        row: Dict[str, float] = {
             "hour": hour,
-            "Consumer": hourly_matrix["Consumer"][hour],
-            "DT": hourly_matrix["DT"][hour],
-            "Feeder": hourly_matrix["Feeder"][hour],
-            "Substation": hourly_matrix["Substation"][hour],
+            "temperature_C": hourly_temperatures[hour],
         }
-        for hour in range(24)
-    ]
+        for level in target_levels:
+            row[level] = hourly_matrix[level][hour]
+        hourly_table.append(row)
+
+    avg_temp = round(float(np.mean(hourly_temperatures)), 2)
 
     return {
         "date": payload.date.isoformat(),
         "formatted_date": target_ts.strftime("%d %B %Y"),
         "day_of_week": target_ts.strftime("%A"),
         "is_weekend": bool(target_ts.weekday() >= 5),
-        "temperature_C": float(payload.temperature),
+        "level": payload.level,
+        "block": block_info,
+        "timezone": VIZAG_TIMEZONE if block_info else None,
+        "weather_source": weather_source,
+        "temperature_C": avg_temp,
+        "hourly_temperatures": hourly_temperatures,
         "summary": summary,
         "predictions": predictions,
         "hourly_table": hourly_table,

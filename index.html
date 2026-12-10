@@ -14,6 +14,7 @@
       --muted: #94a3b8;
       --accent: #38bdf8;
       --accent-strong: #0284c7;
+      --temp: #f59e0b;
       --success: #34d399;
       --warning: #fbbf24;
       --danger: #f87171;
@@ -68,9 +69,48 @@
       padding: 20px;
     }
 
+    .level-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .tab-btn {
+      padding: 7px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--muted);
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .mode-note {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
     .form-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
       gap: 16px;
       align-items: end;
     }
@@ -83,7 +123,8 @@
       margin-bottom: 6px;
     }
 
-    .field input {
+    .field input,
+    .field select {
       width: 100%;
       padding: 10px 12px;
       border-radius: 8px;
@@ -92,10 +133,19 @@
       color: var(--text);
       font-size: 0.95rem;
       outline: none;
+      height: 42px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
-    .field input:focus {
+    .field input:focus,
+    .field select:focus {
       border-color: var(--accent);
+    }
+
+    .hidden {
+      display: none !important;
     }
 
     button.primary {
@@ -133,16 +183,29 @@
       color: var(--text);
     }
 
-    .error-msg {
-      margin-top: 12px;
-      color: var(--danger);
-      font-size: 0.9rem;
+    .alert-box {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      font-size: 0.88rem;
       display: none;
+    }
+
+    .alert-box.warning {
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      color: #fde68a;
+    }
+
+    .alert-box.error {
+      background: rgba(248, 113, 113, 0.12);
+      border: 1px solid rgba(248, 113, 113, 0.45);
+      color: #fecaca;
     }
 
     .summary-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
       gap: 14px;
     }
 
@@ -159,6 +222,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
     }
 
     .level-name {
@@ -175,9 +239,16 @@
       border: 1px solid rgba(52, 211, 153, 0.35);
     }
 
+    .model-pill.weather {
+      background: rgba(245, 158, 11, 0.14);
+      color: var(--warning);
+      border-color: rgba(245, 158, 11, 0.35);
+    }
+
     .metric-row {
       display: flex;
       justify-content: space-between;
+      gap: 12px;
       font-size: 0.86rem;
       color: var(--muted);
     }
@@ -185,6 +256,7 @@
     .metric-row strong {
       color: var(--text);
       font-variant-numeric: tabular-nums;
+      text-align: right;
     }
 
     .chart-header {
@@ -196,27 +268,39 @@
       margin-bottom: 14px;
     }
 
-    .tabs {
+    .legend {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
-    }
-
-    .tab-btn {
-      padding: 6px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--surface-alt);
-      color: var(--muted);
+      gap: 16px;
       font-size: 0.82rem;
-      font-weight: 600;
-      cursor: pointer;
+      color: var(--muted);
     }
 
-    .tab-btn.active {
-      background: rgba(56, 189, 248, 0.16);
-      border-color: var(--accent);
-      color: var(--accent);
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .legend-line {
+      width: 18px;
+      height: 3px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    .legend-line.load {
+      background: var(--accent);
+    }
+
+    .legend-line.temp {
+      background: repeating-linear-gradient(
+        to right,
+        var(--temp) 0,
+        var(--temp) 6px,
+        transparent 6px,
+        transparent 10px
+      );
     }
 
     .chart-wrap {
@@ -226,8 +310,8 @@
 
     svg#loadChart {
       width: 100%;
-      min-width: 560px;
-      height: 240px;
+      min-width: 600px;
+      height: 270px;
       display: block;
     }
 
@@ -280,46 +364,52 @@
     </header>
 
     <section class="card">
+      <div class="level-bar">
+        <div id="levelTabs" class="tabs"></div>
+        <span id="modeNote" class="mode-note"></span>
+      </div>
+
       <form id="predictForm" class="form-grid">
         <div class="field">
           <label for="dateInput">Forecast Date</label>
-          <input id="dateInput" type="date" value="2026-12-10" required />
+          <input id="dateInput" type="date" required />
         </div>
-        <div class="field">
-          <label for="tempInput">Temperature (°C)</label>
-          <input id="tempInput" type="number" step="0.1" min="-60" max="70" value="30.0" required />
+
+        <div id="blockField" class="field">
+          <label for="blockSelect">Vizag Area / Block</label>
+          <select id="blockSelect"></select>
         </div>
+
+        <div id="manualTempField" class="field hidden">
+          <label id="tempLabel" for="tempInput">Temperature (°C)</label>
+          <input id="tempInput" type="number" step="0.1" min="-60" max="70" value="30.0" />
+        </div>
+
         <button id="predictBtn" class="primary" type="submit">Predict 24-Hour Load</button>
       </form>
+
+      <div id="weatherAlert" class="alert-box warning"></div>
+      <div id="errorMsg" class="alert-box error"></div>
       <div id="metaBar" class="meta-bar"></div>
-      <div id="errorMsg" class="error-msg"></div>
     </section>
 
     <section id="summaryGrid" class="summary-grid"></section>
 
     <section class="card">
       <div class="chart-header">
-        <h2 style="font-size: 1.05rem;">24-Hour Load Profile</h2>
-        <div id="levelTabs" class="tabs"></div>
+        <h2 id="chartTitle" style="font-size: 1.05rem;">24-Hour Consumer Load &amp; Temperature</h2>
+        <div id="chartLegend" class="legend"></div>
       </div>
       <div class="chart-wrap">
-        <svg id="loadChart" viewBox="0 0 800 240" preserveAspectRatio="none"></svg>
+        <svg id="loadChart" viewBox="0 0 820 270" preserveAspectRatio="none"></svg>
       </div>
     </section>
 
     <section class="card">
-      <h2 style="font-size: 1.05rem; margin-bottom: 12px;">Hourly Predictions (kW)</h2>
+      <h2 style="font-size: 1.05rem; margin-bottom: 12px;">Hourly Breakdown</h2>
       <div class="table-wrap">
         <table>
-          <thead>
-            <tr>
-              <th>Hour</th>
-              <th>Consumer (kW)</th>
-              <th>DT (kW)</th>
-              <th>Feeder (kW)</th>
-              <th>Substation (kW)</th>
-            </tr>
-          </thead>
+          <thead id="hourlyHead"></thead>
           <tbody id="hourlyBody"></tbody>
         </table>
       </div>
@@ -328,19 +418,95 @@
 
   <script>
     const LEVELS = ["Consumer", "DT", "Feeder", "Substation"];
-    let activeLevel = "Substation";
-    let lastResult = null;
+    const FALLBACK_BLOCKS = [
+      { id: "mvp_colony", name: "MVP Colony", latitude: 17.7414, longitude: 83.3387 },
+      { id: "gajuwaka", name: "Gajuwaka", latitude: 17.7000, longitude: 83.2167 },
+      { id: "madhurawada", name: "Madhurawada", latitude: 17.8017, longitude: 83.3533 },
+      { id: "pendurthi", name: "Pendurthi", latitude: 17.8214, longitude: 83.2066 },
+      { id: "bheemunipatnam", name: "Bheemunipatnam", latitude: 17.9075, longitude: 83.4270 },
+    ];
 
+    let activeLevel = "Consumer";
+    let consumerFallbackMode = false;
+    let blocks = [...FALLBACK_BLOCKS];
+
+    const levelTabs = document.getElementById("levelTabs");
+    const modeNote = document.getElementById("modeNote");
     const form = document.getElementById("predictForm");
     const dateInput = document.getElementById("dateInput");
+    const blockField = document.getElementById("blockField");
+    const blockSelect = document.getElementById("blockSelect");
+    const manualTempField = document.getElementById("manualTempField");
+    const tempLabel = document.getElementById("tempLabel");
     const tempInput = document.getElementById("tempInput");
     const predictBtn = document.getElementById("predictBtn");
+    const weatherAlert = document.getElementById("weatherAlert");
     const errorMsg = document.getElementById("errorMsg");
     const metaBar = document.getElementById("metaBar");
     const summaryGrid = document.getElementById("summaryGrid");
-    const levelTabs = document.getElementById("levelTabs");
-    const hourlyBody = document.getElementById("hourlyBody");
+    const chartTitle = document.getElementById("chartTitle");
+    const chartLegend = document.getElementById("chartLegend");
     const loadChart = document.getElementById("loadChart");
+    const hourlyHead = document.getElementById("hourlyHead");
+    const hourlyBody = document.getElementById("hourlyBody");
+
+    function todayInKolkata() {
+      try {
+        return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+      } catch (_) {
+        return new Date().toISOString().slice(0, 10);
+      }
+    }
+
+    function populateBlocks() {
+      const prev = blockSelect.value;
+      blockSelect.innerHTML = blocks
+        .map(
+          (b) =>
+            `<option value="${b.id}">${b.name} (${b.latitude.toFixed(2)}°N, ${b.longitude.toFixed(2)}°E)</option>`
+        )
+        .join("");
+      if (prev && blocks.some((b) => b.id === prev)) {
+        blockSelect.value = prev;
+      }
+    }
+
+    async function loadBlocks() {
+      try {
+        const res = await fetch("/blocks");
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.blocks) && data.blocks.length) {
+            blocks = data.blocks;
+          }
+        }
+      } catch (_) {
+        // Use embedded Vizag coordinates if /blocks fetch fails.
+      }
+      populateBlocks();
+    }
+
+    function updateControlVisibility() {
+      const isConsumer = activeLevel === "Consumer";
+      blockField.classList.toggle("hidden", !isConsumer);
+
+      if (isConsumer && !consumerFallbackMode) {
+        manualTempField.classList.add("hidden");
+        tempInput.required = false;
+        modeNote.textContent = "Uses 24h Open-Meteo temperatures (Asia/Kolkata) for the selected Vizag block";
+      } else if (isConsumer && consumerFallbackMode) {
+        manualTempField.classList.remove("hidden");
+        tempLabel.textContent = "Fallback Temperature (°C)";
+        tempInput.required = true;
+        modeNote.textContent = "Fallback mode: manual temperature used because Open-Meteo failed";
+      } else {
+        manualTempField.classList.remove("hidden");
+        tempLabel.textContent = "Temperature (°C)";
+        tempInput.required = true;
+        weatherAlert.style.display = "none";
+        modeNote.textContent = `Manual temperature input for ${activeLevel} level`;
+      }
+    }
 
     function renderTabs() {
       levelTabs.innerHTML = "";
@@ -350,24 +516,39 @@
         btn.className = "tab-btn" + (level === activeLevel ? " active" : "");
         btn.textContent = level;
         btn.addEventListener("click", () => {
+          if (activeLevel === level) return;
           activeLevel = level;
+          consumerFallbackMode = false;
+          weatherAlert.style.display = "none";
           renderTabs();
-          if (lastResult) renderChart(lastResult);
+          updateControlVisibility();
+          runPrediction();
         });
         levelTabs.appendChild(btn);
       });
     }
 
     function renderSummary(data) {
-      metaBar.innerHTML = `
-        <span>Date: <strong>${data.formatted_date}</strong> (${data.day_of_week})</span>
-        <span>Day Type: <strong>${data.is_weekend ? "Weekend" : "Weekday"}</strong></span>
-        <span>Temperature: <strong>${data.temperature_C.toFixed(1)} °C</strong></span>
-      `;
+      const temps = data.hourly_temperatures || [];
+      const minT = temps.length ? Math.min(...temps).toFixed(1) : data.temperature_C.toFixed(1);
+      const maxT = temps.length ? Math.max(...temps).toFixed(1) : data.temperature_C.toFixed(1);
 
-      summaryGrid.innerHTML = data.summary
-        .map(
-          (item) => `
+      const metaParts = [
+        `<span>Date: <strong>${data.formatted_date}</strong> (${data.day_of_week})</span>`,
+        `<span>Day Type: <strong>${data.is_weekend ? "Weekend" : "Weekday"}</strong></span>`,
+      ];
+      if (data.block) {
+        metaParts.push(
+          `<span>Block: <strong>${data.block.name}</strong> (${data.block.latitude.toFixed(4)}°N, ${data.block.longitude.toFixed(4)}°E)</span>`
+        );
+        metaParts.push(`<span>Timezone: <strong>${data.timezone || "Asia/Kolkata"}</strong></span>`);
+      } else {
+        metaParts.push(`<span>Temperature: <strong>${data.temperature_C.toFixed(1)} °C</strong></span>`);
+      }
+      metaBar.innerHTML = metaParts.join("");
+
+      const cards = data.summary.map(
+        (item) => `
           <div class="summary-card">
             <div class="summary-card-head">
               <span class="level-name">${item.level}</span>
@@ -387,115 +568,233 @@
             </div>
           </div>
         `
-        )
-        .join("");
+      );
+
+      if (data.block) {
+        const sourceLabel =
+          data.weather_source === "open_meteo" ? "Open-Meteo (24h Live)" : "Manual Fallback";
+        cards.push(`
+          <div class="summary-card">
+            <div class="summary-card-head">
+              <span class="level-name">${data.block.name} Weather</span>
+              <span class="model-pill weather">${sourceLabel}</span>
+            </div>
+            <div class="metric-row">
+              <span>Coordinates</span>
+              <strong>${data.block.latitude.toFixed(4)}, ${data.block.longitude.toFixed(4)}</strong>
+            </div>
+            <div class="metric-row">
+              <span>Temp Range (24h)</span>
+              <strong>${minT} °C – ${maxT} °C</strong>
+            </div>
+            <div class="metric-row">
+              <span>Average Temp</span>
+              <strong>${data.temperature_C.toFixed(1)} °C</strong>
+            </div>
+          </div>
+        `);
+      }
+
+      summaryGrid.innerHTML = cards.join("");
     }
 
     function renderChart(data) {
       const series = data.predictions[activeLevel] || [];
       if (!series.length) return;
 
-      const values = series.map((d) => d.predicted_load_kW);
-      const maxVal = Math.max(...values);
-      const minVal = Math.min(...values);
-      const padMin = Math.max(0, minVal * 0.9);
-      const span = Math.max(maxVal - padMin, 0.01);
+      const isConsumer = activeLevel === "Consumer";
+      chartTitle.textContent = isConsumer
+        ? `24-Hour Consumer Load & Temperature (${data.block ? data.block.name : ""})`
+        : `24-Hour ${activeLevel} Load Profile`;
 
-      const width = 800;
-      const height = 240;
-      const padL = 56;
-      const padR = 20;
-      const padT = 20;
-      const padB = 34;
+      chartLegend.innerHTML = isConsumer
+        ? `
+          <span class="legend-item"><span class="legend-line load"></span>Consumer Load (kW)</span>
+          <span class="legend-item"><span class="legend-line temp"></span>Temperature (°C)</span>
+        `
+        : `<span class="legend-item"><span class="legend-line load"></span>${activeLevel} Load (kW)</span>`;
+
+      const loadVals = series.map((d) => d.predicted_load_kW);
+      const maxLoad = Math.max(...loadVals);
+      const minLoad = Math.min(...loadVals);
+      const padMinLoad = minLoad < 0 ? minLoad * 1.15 : Math.max(0, minLoad * 0.85);
+      const loadSpan = Math.max(maxLoad - padMinLoad, 0.1);
+
+      const tempVals = series.map((d) => d.temperature_C);
+      const maxTemp = Math.max(...tempVals);
+      const minTemp = Math.min(...tempVals);
+      const padMinTemp = Math.floor(minTemp - 1);
+      const padMaxTemp = Math.ceil(maxTemp + 1);
+      const tempSpan = Math.max(padMaxTemp - padMinTemp, 1);
+
+      const width = 820;
+      const height = 270;
+      const padL = 58;
+      const padR = isConsumer ? 58 : 22;
+      const padT = 26;
+      const padB = 36;
       const plotW = width - padL - padR;
       const plotH = height - padT - padB;
 
       const xPos = (h) => padL + (h / 23) * plotW;
-      const yPos = (v) => padT + plotH - ((v - padMin) / span) * plotH;
+      const yLoad = (v) => padT + plotH - ((v - padMinLoad) / loadSpan) * plotH;
+      const yTemp = (t) => padT + plotH - ((t - padMinTemp) / tempSpan) * plotH;
 
-      const points = series.map((d) => `${xPos(d.hour).toFixed(1)},${yPos(d.predicted_load_kW).toFixed(1)}`).join(" ");
-      const areaPoints = `${xPos(0).toFixed(1)},${(padT + plotH).toFixed(1)} ${points} ${xPos(23).toFixed(1)},${(padT + plotH).toFixed(1)}`;
+      const loadPoints = series.map((d) => `${xPos(d.hour).toFixed(1)},${yLoad(d.predicted_load_kW).toFixed(1)}`).join(" ");
+      const areaPoints = `${xPos(0).toFixed(1)},${(padT + plotH).toFixed(1)} ${loadPoints} ${xPos(23).toFixed(1)},${(padT + plotH).toFixed(1)}`;
       const peakItem = series.reduce((best, cur) => (cur.predicted_load_kW > best.predicted_load_kW ? cur : best), series[0]);
 
       let gridLines = "";
       for (let i = 0; i <= 4; i++) {
-        const val = padMin + (span * i) / 4;
-        const y = yPos(val).toFixed(1);
+        const lVal = padMinLoad + (loadSpan * i) / 4;
+        const y = yLoad(lVal).toFixed(1);
         gridLines += `
           <line x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" stroke="#334155" stroke-dasharray="3 3" />
-          <text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" fill="#94a3b8" font-size="11">${val.toFixed(val >= 100 ? 0 : 2)}</text>
+          <text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" fill="#38bdf8" font-size="11">${lVal.toFixed(lVal >= 100 ? 0 : 2)}</text>
         `;
+        if (isConsumer) {
+          const tVal = padMinTemp + (tempSpan * i) / 4;
+          gridLines += `
+            <text x="${width - padR + 8}" y="${Number(y) + 4}" text-anchor="start" fill="#f59e0b" font-size="11">${tVal.toFixed(1)}°</text>
+          `;
+        }
       }
+
+      const axisTitles = `
+        <text x="${padL}" y="14" text-anchor="start" fill="#38bdf8" font-size="11" font-weight="600">Load (kW)</text>
+        ${isConsumer ? `<text x="${width - padR}" y="14" text-anchor="end" fill="#f59e0b" font-size="11" font-weight="600">Temp (°C)</text>` : ""}
+      `;
 
       let xLabels = "";
       for (let h = 0; h < 24; h += 3) {
         xLabels += `<text x="${xPos(h).toFixed(1)}" y="${height - 10}" text-anchor="middle" fill="#94a3b8" font-size="11">${String(h).padStart(2, "0")}:00</text>`;
       }
 
-      const dots = series
+      const loadDots = series
         .map((d) => {
           const isPeak = d.hour === peakItem.hour;
-          return `<circle cx="${xPos(d.hour).toFixed(1)}" cy="${yPos(d.predicted_load_kW).toFixed(1)}" r="${isPeak ? 5 : 3}" fill="${isPeak ? "#fbbf24" : "#38bdf8"}"><title>${String(d.hour).padStart(2, "0")}:00 — ${d.predicted_load_kW} kW</title></circle>`;
+          return `<circle cx="${xPos(d.hour).toFixed(1)}" cy="${yLoad(d.predicted_load_kW).toFixed(1)}" r="${isPeak ? 5 : 3}" fill="${isPeak ? "#fbbf24" : "#38bdf8"}"><title>${String(d.hour).padStart(2, "0")}:00 — Load: ${d.predicted_load_kW} kW</title></circle>`;
         })
         .join("");
+
+      let tempLayer = "";
+      if (isConsumer) {
+        const tempPoints = series.map((d) => `${xPos(d.hour).toFixed(1)},${yTemp(d.temperature_C).toFixed(1)}`).join(" ");
+        const tempDots = series
+          .map(
+            (d) =>
+              `<circle cx="${xPos(d.hour).toFixed(1)}" cy="${yTemp(d.temperature_C).toFixed(1)}" r="3" fill="#f59e0b"><title>${String(d.hour).padStart(2, "0")}:00 — Temp: ${d.temperature_C.toFixed(1)} °C</title></circle>`
+          )
+          .join("");
+        tempLayer = `
+          <polyline fill="none" stroke="#f59e0b" stroke-width="2.2" stroke-dasharray="6 4" points="${tempPoints}" />
+          ${tempDots}
+        `;
+      }
 
       loadChart.innerHTML = `
         <defs>
           <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.35" />
+            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32" />
             <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02" />
           </linearGradient>
         </defs>
+        ${axisTitles}
         ${gridLines}
         ${xLabels}
         <polygon points="${areaPoints}" fill="url(#areaGrad)" />
-        <polyline fill="none" stroke="#38bdf8" stroke-width="2.5" points="${points}" />
-        ${dots}
+        <polyline fill="none" stroke="#38bdf8" stroke-width="2.5" points="${loadPoints}" />
+        ${tempLayer}
+        ${loadDots}
       `;
     }
 
     function renderTable(data) {
-      const peakByLevel = {};
-      data.summary.forEach((s) => {
-        peakByLevel[s.level] = s.peak_hour;
-      });
+      const peakHour = data.summary[0] ? data.summary[0].peak_hour : -1;
+
+      hourlyHead.innerHTML = `
+        <tr>
+          <th>Hour</th>
+          <th>Temperature (°C)</th>
+          <th>${activeLevel} Load (kW)</th>
+        </tr>
+      `;
 
       hourlyBody.innerHTML = data.hourly_table
-        .map(
-          (row) => `
-          <tr>
-            <td>${String(row.hour).padStart(2, "0")}:00</td>
-            <td class="${peakByLevel.Consumer === row.hour ? "peak-cell" : ""}">${row.Consumer.toFixed(2)}</td>
-            <td class="${peakByLevel.DT === row.hour ? "peak-cell" : ""}">${row.DT.toFixed(2)}</td>
-            <td class="${peakByLevel.Feeder === row.hour ? "peak-cell" : ""}">${row.Feeder.toFixed(2)}</td>
-            <td class="${peakByLevel.Substation === row.hour ? "peak-cell" : ""}">${row.Substation.toFixed(2)}</td>
-          </tr>
-        `
-        )
+        .map((row) => {
+          const loadVal = Number(row[activeLevel]);
+          const isPeak = row.hour === peakHour;
+          return `
+            <tr>
+              <td>${String(row.hour).padStart(2, "0")}:00</td>
+              <td>${Number(row.temperature_C).toFixed(1)} °C</td>
+              <td class="${isPeak ? "peak-cell" : ""}">${loadVal.toFixed(2)}</td>
+            </tr>
+          `;
+        })
         .join("");
     }
 
-    async function runPrediction() {
+    function formatErrorDetail(detail) {
+      if (typeof detail === "string") return detail;
+      if (Array.isArray(detail)) {
+        return detail.map((item) => item?.msg || JSON.stringify(item)).join("; ");
+      }
+      if (detail && typeof detail === "object") {
+        return detail.message || JSON.stringify(detail);
+      }
+      return "Prediction request failed";
+    }
+
+    async function runPrediction(useFallbackTemp = false) {
+      if (!dateInput.value) return;
       errorMsg.style.display = "none";
+      if (!useFallbackTemp) {
+        weatherAlert.style.display = "none";
+      }
       predictBtn.disabled = true;
       predictBtn.textContent = "Predicting...";
+
+      const body = {
+        date: dateInput.value,
+        level: activeLevel,
+      };
+
+      if (activeLevel === "Consumer") {
+        body.block_id = blockSelect.value;
+        if (useFallbackTemp && consumerFallbackMode) {
+          body.temperature = parseFloat(tempInput.value);
+        }
+      } else {
+        body.temperature = parseFloat(tempInput.value);
+      }
 
       try {
         const res = await fetch("/predict", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            date: dateInput.value,
-            temperature: parseFloat(tempInput.value),
-          }),
+          body: JSON.stringify(body),
         });
 
         const payload = await res.json();
         if (!res.ok) {
-          throw new Error(payload.detail || "Prediction request failed");
+          if (activeLevel === "Consumer" && payload.weather_error) {
+            consumerFallbackMode = true;
+            updateControlVisibility();
+            weatherAlert.textContent =
+              `${payload.detail} Fallback enabled: enter a manual temperature below and click "Predict 24-Hour Load".`;
+            weatherAlert.style.display = "block";
+            return;
+          }
+          throw new Error(formatErrorDetail(payload.detail));
         }
 
-        lastResult = payload;
+        if (activeLevel === "Consumer" && payload.weather_source === "open_meteo") {
+          consumerFallbackMode = false;
+          weatherAlert.style.display = "none";
+          updateControlVisibility();
+        }
+
         renderSummary(payload);
         renderChart(payload);
         renderTable(payload);
@@ -510,11 +809,35 @@
 
     form.addEventListener("submit", (e) => {
       e.preventDefault();
-      runPrediction();
+      runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
     });
 
-    renderTabs();
-    runPrediction();
+    blockSelect.addEventListener("change", () => {
+      if (activeLevel === "Consumer") {
+        consumerFallbackMode = false;
+        updateControlVisibility();
+        runPrediction(false);
+      }
+    });
+
+    dateInput.addEventListener("change", () => {
+      if (activeLevel === "Consumer") {
+        consumerFallbackMode = false;
+        updateControlVisibility();
+        runPrediction(false);
+      }
+    });
+
+    async function init() {
+      dateInput.value = todayInKolkata();
+      populateBlocks();
+      renderTabs();
+      updateControlVisibility();
+      await loadBlocks();
+      runPrediction(false);
+    }
+
+    init();
   </script>
 </body>
 </html>
