@@ -27,36 +27,125 @@ MODEL_FILES = {
 VIZAG_TIMEZONE = "Asia/Kolkata"
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 
-VIZAG_BLOCKS: Dict[str, Dict[str, object]] = {
+LOCATION_BLOCKS: Dict[str, Dict[str, object]] = {
+    # Visakhapatnam (Vizag)
     "mvp_colony": {
         "id": "mvp_colony",
+        "city": "Visakhapatnam",
         "name": "MVP Colony",
         "latitude": 17.7414,
         "longitude": 83.3387,
     },
     "gajuwaka": {
         "id": "gajuwaka",
+        "city": "Visakhapatnam",
         "name": "Gajuwaka",
         "latitude": 17.7000,
         "longitude": 83.2167,
     },
     "madhurawada": {
         "id": "madhurawada",
+        "city": "Visakhapatnam",
         "name": "Madhurawada",
         "latitude": 17.8017,
         "longitude": 83.3533,
     },
     "pendurthi": {
         "id": "pendurthi",
+        "city": "Visakhapatnam",
         "name": "Pendurthi",
         "latitude": 17.8214,
         "longitude": 83.2066,
     },
     "bheemunipatnam": {
         "id": "bheemunipatnam",
+        "city": "Visakhapatnam",
         "name": "Bheemunipatnam",
         "latitude": 17.9075,
         "longitude": 83.4270,
+    },
+    # Vijayawada
+    "benz_circle": {
+        "id": "benz_circle",
+        "city": "Vijayawada",
+        "name": "Benz Circle",
+        "latitude": 16.4944,
+        "longitude": 80.6631,
+    },
+    "governorpet": {
+        "id": "governorpet",
+        "city": "Vijayawada",
+        "name": "Governorpet",
+        "latitude": 16.5129,
+        "longitude": 80.6287,
+    },
+    # Tirupati
+    "tirupati_central": {
+        "id": "tirupati_central",
+        "city": "Tirupati",
+        "name": "Tirupati Central",
+        "latitude": 13.6288,
+        "longitude": 79.4192,
+    },
+    "tirumala": {
+        "id": "tirumala",
+        "city": "Tirupati",
+        "name": "Tirumala",
+        "latitude": 13.6809,
+        "longitude": 79.3506,
+    },
+    # Hyderabad
+    "madhapur": {
+        "id": "madhapur",
+        "city": "Hyderabad",
+        "name": "Madhapur",
+        "latitude": 17.4417,
+        "longitude": 78.3917,
+    },
+    "banjara_hills": {
+        "id": "banjara_hills",
+        "city": "Hyderabad",
+        "name": "Banjara Hills",
+        "latitude": 17.4168,
+        "longitude": 78.4384,
+    },
+    # Bengaluru
+    "whitefield": {
+        "id": "whitefield",
+        "city": "Bengaluru",
+        "name": "Whitefield",
+        "latitude": 12.9700,
+        "longitude": 77.7150,
+    },
+    "indiranagar": {
+        "id": "indiranagar",
+        "city": "Bengaluru",
+        "name": "Indiranagar",
+        "latitude": 12.9719,
+        "longitude": 77.6412,
+    },
+    # New Delhi
+    "connaught_place": {
+        "id": "connaught_place",
+        "city": "New Delhi",
+        "name": "Connaught Place",
+        "latitude": 28.6328,
+        "longitude": 77.2197,
+    },
+    "dwarka": {
+        "id": "dwarka",
+        "city": "New Delhi",
+        "name": "Dwarka",
+        "latitude": 28.5845,
+        "longitude": 77.0492,
+    },
+    # Shimla
+    "mall_road_shimla": {
+        "id": "mall_road_shimla",
+        "city": "Shimla",
+        "name": "Mall Road",
+        "latitude": 31.1050,
+        "longitude": 77.1720,
     },
 }
 
@@ -217,10 +306,13 @@ def model_info():
 
 @app.get("/blocks")
 def list_blocks():
-    """Return supported Vizag areas with accurate latitude and longitude coordinates."""
+    """Return supported Indian cities and area blocks with accurate coordinates."""
+    block_list = list(LOCATION_BLOCKS.values())
+    cities = list(dict.fromkeys(str(b["city"]) for b in block_list))
     return {
         "timezone": VIZAG_TIMEZONE,
-        "blocks": list(VIZAG_BLOCKS.values()),
+        "cities": cities,
+        "blocks": block_list,
     }
 
 
@@ -232,12 +324,12 @@ def predict(payload: PredictRequest):
     target_levels = LEVELS if payload.level == "All" else [payload.level]
 
     if payload.level == "Consumer" or (payload.block_id is not None and payload.temperature is None):
-        if not payload.block_id or payload.block_id not in VIZAG_BLOCKS:
+        if not payload.block_id or payload.block_id not in LOCATION_BLOCKS:
             raise HTTPException(
                 status_code=400,
-                detail="Please select a valid Vizag block for Consumer-level prediction.",
+                detail="Please select a valid city area/block for Consumer-level prediction.",
             )
-        block_info = VIZAG_BLOCKS[payload.block_id]
+        block_info = LOCATION_BLOCKS[payload.block_id]
 
         if payload.temperature is None:
             try:
