@@ -1,5 +1,7 @@
+import csv
 from datetime import date as dt_date
 import http.client
+import io
 import json
 from pathlib import Path
 import socket
@@ -13,8 +15,8 @@ import urllib.parse
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -322,9 +324,8 @@ def list_blocks():
     }
 
 
-@app.post("/predict")
-def predict(payload: PredictRequest):
-    """Predict 24-hour load curves using Open-Meteo hourly temperatures for Consumer or manual temperature."""
+def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]:
+    """Build 24-hour predictions and summary metrics for the requested level(s)."""
     block_info = None
     weather_source = "manual"
     target_levels = LEVELS if payload.level == "All" else [payload.level]
@@ -346,9 +347,9 @@ def predict(payload: PredictRequest):
                 )
                 weather_source = "open_meteo"
             except WeatherAPIError as exc:
-                return JSONResponse(
-                    status_code=502,
-                    content={
+                return (
+                    502,
+                    {
                         "detail": f"Weather API failed for {block_info['name']} on {payload.date.isoformat()}: {exc}",
                         "weather_error": True,
                         "fallback_required": True,
@@ -413,18 +414,85 @@ def predict(payload: PredictRequest):
 
     avg_temp = round(float(np.mean(hourly_temperatures)), 2)
 
-    return {
-        "date": payload.date.isoformat(),
-        "formatted_date": target_ts.strftime("%d %B %Y"),
-        "day_of_week": target_ts.strftime("%A"),
-        "is_weekend": bool(target_ts.weekday() >= 5),
-        "level": payload.level,
-        "block": block_info,
-        "timezone": VIZAG_TIMEZONE if block_info else None,
-        "weather_source": weather_source,
-        "temperature_C": avg_temp,
-        "hourly_temperatures": hourly_temperatures,
-        "summary": summary,
-        "predictions": predictions,
-        "hourly_table": hourly_table,
-    }
+    return (
+        200,
+        {
+            "date": payload.date.isoformat(),
+            "formatted_date": target_ts.strftime("%d %B %Y"),
+            "day_of_week": target_ts.strftime("%A"),
+            "is_weekend": bool(target_ts.weekday() >= 5),
+            "level": payload.level,
+            "block": block_info,
+            "timezone": VIZAG_TIMEZONE if block_info else None,
+            "weather_source": weather_source,
+            "temperature_C": avg_temp,
+            "hourly_temperatures": hourly_temperatures,
+            "summary": summary,
+            "predictions": predictions,
+            "hourly_table": hourly_table,
+        },
+    )
+
+
+@app.post("/predict")
+def predict(payload: PredictRequest):
+    """Predict 24-hour load curves using Open-Meteo hourly temperatures for Consumer or manual temperature."""
+    status_code, result = _generate_forecast(payload)
+    if status_code != 200:
+        return JSONResponse(status_code=status_code, content=result)
+    return result
+
+
+@app.get("/export-csv")
+def export_csv(
+    date: dt_date = Query(..., description="Target forecast date in YYYY-MM-DD format"),
+    level: Literal["Consumer", "DT", "Feeder", "Substation", "All"] = Query(default="Consumer"),
+    block_id: Optional[str] = Query(default=None),
+    temperature: Optional[float] = Query(default=None, ge=-60.0, le=70.0),
+):
+    """Download the 24-hour forecast table as a CSV attachment."""
+    payload = PredictRequest(date=date, level=level, block_id=block_id, temperature=temperature)
+    status_code, result = _generate_forecast(payload)
+    if status_code != 200:
+        return JSONResponse(status_code=status_code, content=result)
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    block_obj = result.get("block")
+    block_name = str(block_obj["name"]) if isinstance(block_obj, dict) else "N/A"
+    block_slug = f"_{block_obj['id']}" if isinstance(block_obj, dict) else ""
+    weather_source = str(result.get("weather_source", "manual"))
+    hourly_rows = result.get("hourly_table", [])
+
+    if level == "All":
+        writer.writerow(["date", "hour", "temperature_C", "Consumer_kW", "DT_kW", "Feeder_kW", "Substation_kW", "weather_source"])
+        for row in hourly_rows:
+            writer.writerow([
+                result["date"],
+                f"{int(row['hour']):02d}:00",
+                f"{float(row['temperature_C']):.2f}",
+                f"{float(row['Consumer']):.2f}",
+                f"{float(row['DT']):.2f}",
+                f"{float(row['Feeder']):.2f}",
+                f"{float(row['Substation']):.2f}",
+                weather_source,
+            ])
+    else:
+        writer.writerow(["date", "level", "block", "hour", "temperature_C", "predicted_load_kW", "weather_source"])
+        for row in hourly_rows:
+            writer.writerow([
+                result["date"],
+                level,
+                block_name,
+                f"{int(row['hour']):02d}:00",
+                f"{float(row['temperature_C']):.2f}",
+                f"{float(row[level]):.2f}",
+                weather_source,
+            ])
+
+    filename = f"forecast_{level.lower()}{block_slug}_{result['date']}.csv"
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
