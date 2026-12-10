@@ -268,6 +268,28 @@
       margin-bottom: 14px;
     }
 
+    button.secondary-btn {
+      padding: 7px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s ease, color 0.15s ease;
+    }
+
+    button.secondary-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    button.secondary-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
     .legend {
       display: flex;
       flex-wrap: wrap;
@@ -406,7 +428,10 @@
     </section>
 
     <section class="card">
-      <h2 style="font-size: 1.05rem; margin-bottom: 12px;">Hourly Breakdown</h2>
+      <div class="chart-header">
+        <h2 style="font-size: 1.05rem;">Hourly Breakdown</h2>
+        <button id="downloadCsvBtn" type="button" class="secondary-btn" disabled>Download CSV</button>
+      </div>
       <div class="table-wrap">
         <table>
           <thead id="hourlyHead"></thead>
@@ -429,6 +454,7 @@
     let activeLevel = "Consumer";
     let consumerFallbackMode = false;
     let blocks = [...FALLBACK_BLOCKS];
+    let lastPrediction = null;
 
     const levelTabs = document.getElementById("levelTabs");
     const modeNote = document.getElementById("modeNote");
@@ -449,6 +475,7 @@
     const loadChart = document.getElementById("loadChart");
     const hourlyHead = document.getElementById("hourlyHead");
     const hourlyBody = document.getElementById("hourlyBody");
+    const downloadCsvBtn = document.getElementById("downloadCsvBtn");
 
     function todayInKolkata() {
       try {
@@ -797,6 +824,8 @@
           updateControlVisibility();
         }
 
+        lastPrediction = payload;
+        downloadCsvBtn.disabled = false;
         renderSummary(payload);
         renderChart(payload);
         renderTable(payload);
@@ -808,6 +837,44 @@
         predictBtn.textContent = "Predict 24-Hour Load";
       }
     }
+
+    function escapeCsv(value) {
+      const str = String(value ?? "");
+      return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    }
+
+    function downloadPredictionCsv() {
+      if (!lastPrediction || !Array.isArray(lastPrediction.hourly_table)) return;
+      const level = lastPrediction.level || activeLevel;
+      const blockName = lastPrediction.block ? lastPrediction.block.name : "N/A";
+      const header = ["date", "level", "block", "hour", "temperature_C", "predicted_load_kW", "weather_source"];
+      const rows = lastPrediction.hourly_table.map((row) => [
+        lastPrediction.date,
+        level,
+        blockName,
+        `${String(row.hour).padStart(2, "0")}:00`,
+        Number(row.temperature_C).toFixed(2),
+        Number(row[level]).toFixed(2),
+        lastPrediction.weather_source || "manual",
+      ]);
+
+      const csvContent = [header, ...rows]
+        .map((cols) => cols.map(escapeCsv).join(","))
+        .join("\r\n");
+
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      const blockSlug = lastPrediction.block ? `_${lastPrediction.block.id}` : "";
+      link.href = url;
+      link.download = `forecast_${level.toLowerCase()}${blockSlug}_${lastPrediction.date}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }
+
+    downloadCsvBtn.addEventListener("click", downloadPredictionCsv);
 
     form.addEventListener("submit", (e) => {
       e.preventDefault();
