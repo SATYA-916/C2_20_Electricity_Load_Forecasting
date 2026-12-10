@@ -2,12 +2,13 @@ from datetime import date as dt_date
 import http.client
 import json
 from pathlib import Path
+import socket
+import ssl
 import threading
 import time
 from typing import Dict, List, Literal, Optional, Tuple
 import urllib.error
 import urllib.parse
-import urllib.request
 
 import joblib
 import numpy as np
@@ -28,127 +29,39 @@ MODEL_FILES = {
 }
 
 VIZAG_TIMEZONE = "Asia/Kolkata"
-OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+OPEN_METEO_HOST = "api.open-meteo.com"
+OPEN_METEO_PATH = "/v1/forecast"
 
-LOCATION_BLOCKS: Dict[str, Dict[str, object]] = {
-    # Visakhapatnam (Vizag)
+VIZAG_BLOCKS: Dict[str, Dict[str, object]] = {
     "mvp_colony": {
         "id": "mvp_colony",
-        "city": "Visakhapatnam",
         "name": "MVP Colony",
         "latitude": 17.7414,
         "longitude": 83.3387,
     },
     "gajuwaka": {
         "id": "gajuwaka",
-        "city": "Visakhapatnam",
         "name": "Gajuwaka",
         "latitude": 17.7000,
         "longitude": 83.2167,
     },
     "madhurawada": {
         "id": "madhurawada",
-        "city": "Visakhapatnam",
         "name": "Madhurawada",
         "latitude": 17.8017,
         "longitude": 83.3533,
     },
     "pendurthi": {
         "id": "pendurthi",
-        "city": "Visakhapatnam",
         "name": "Pendurthi",
         "latitude": 17.8214,
         "longitude": 83.2066,
     },
     "bheemunipatnam": {
         "id": "bheemunipatnam",
-        "city": "Visakhapatnam",
         "name": "Bheemunipatnam",
         "latitude": 17.9075,
         "longitude": 83.4270,
-    },
-    # Vijayawada
-    "benz_circle": {
-        "id": "benz_circle",
-        "city": "Vijayawada",
-        "name": "Benz Circle",
-        "latitude": 16.4944,
-        "longitude": 80.6631,
-    },
-    "governorpet": {
-        "id": "governorpet",
-        "city": "Vijayawada",
-        "name": "Governorpet",
-        "latitude": 16.5129,
-        "longitude": 80.6287,
-    },
-    # Tirupati
-    "tirupati_central": {
-        "id": "tirupati_central",
-        "city": "Tirupati",
-        "name": "Tirupati Central",
-        "latitude": 13.6288,
-        "longitude": 79.4192,
-    },
-    "tirumala": {
-        "id": "tirumala",
-        "city": "Tirupati",
-        "name": "Tirumala",
-        "latitude": 13.6809,
-        "longitude": 79.3506,
-    },
-    # Hyderabad
-    "madhapur": {
-        "id": "madhapur",
-        "city": "Hyderabad",
-        "name": "Madhapur",
-        "latitude": 17.4417,
-        "longitude": 78.3917,
-    },
-    "banjara_hills": {
-        "id": "banjara_hills",
-        "city": "Hyderabad",
-        "name": "Banjara Hills",
-        "latitude": 17.4168,
-        "longitude": 78.4384,
-    },
-    # Bengaluru
-    "whitefield": {
-        "id": "whitefield",
-        "city": "Bengaluru",
-        "name": "Whitefield",
-        "latitude": 12.9700,
-        "longitude": 77.7150,
-    },
-    "indiranagar": {
-        "id": "indiranagar",
-        "city": "Bengaluru",
-        "name": "Indiranagar",
-        "latitude": 12.9719,
-        "longitude": 77.6412,
-    },
-    # New Delhi
-    "connaught_place": {
-        "id": "connaught_place",
-        "city": "New Delhi",
-        "name": "Connaught Place",
-        "latitude": 28.6328,
-        "longitude": 77.2197,
-    },
-    "dwarka": {
-        "id": "dwarka",
-        "city": "New Delhi",
-        "name": "Dwarka",
-        "latitude": 28.5845,
-        "longitude": 77.0492,
-    },
-    # Shimla
-    "mall_road_shimla": {
-        "id": "mall_road_shimla",
-        "city": "Shimla",
-        "name": "Mall Road",
-        "latitude": 31.1050,
-        "longitude": 77.1720,
     },
 }
 
@@ -210,12 +123,44 @@ app = FastAPI(
 WEATHER_CACHE_TTL_SECONDS = 900
 _WEATHER_CACHE: Dict[Tuple[float, float, str], Tuple[float, List[float]]] = {}
 _WEATHER_CACHE_LOCK = threading.Lock()
+_SSL_CONTEXT = ssl.create_default_context()
+_LAST_GOOD_IP: Optional[str] = None
+
+
+class _SNIHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that connects to a specific resolved IP while verifying the hostname via SNI."""
+
+    def __init__(self, host: str, connect_ip: str, timeout: float = 10.0):
+        super().__init__(host, port=443, timeout=timeout, context=_SSL_CONTEXT)
+        self.connect_ip = connect_ip
+
+    def connect(self):
+        sock = socket.create_connection((self.connect_ip, self.port), self.timeout, self.source_address)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def _resolve_open_meteo_ips() -> List[str]:
+    """Resolve IPv4 addresses for Open-Meteo, prioritizing the last known working IP."""
+    try:
+        infos = socket.getaddrinfo(OPEN_METEO_HOST, 443, socket.AF_INET, socket.SOCK_STREAM)
+        ips = list(dict.fromkeys(str(info[4][0]) for info in infos))
+    except OSError:
+        ips = []
+
+    if _LAST_GOOD_IP and _LAST_GOOD_IP in ips:
+        ips.remove(_LAST_GOOD_IP)
+        ips.insert(0, _LAST_GOOD_IP)
+    elif _LAST_GOOD_IP and not ips:
+        ips = [_LAST_GOOD_IP]
+    return ips
 
 
 def fetch_open_meteo_hourly_temperatures(
     latitude: float, longitude: float, target_date: dt_date
 ) -> List[float]:
-    """Fetch 24 hourly temperatures (Asia/Kolkata) from Open-Meteo with caching and retry."""
+    """Fetch 24 hourly temperatures (Asia/Kolkata) from Open-Meteo with multi-IP failover and caching."""
+    global _LAST_GOOD_IP
+
     date_str = target_date.isoformat()
     cache_key = (round(latitude, 4), round(longitude, 4), date_str)
     now = time.monotonic()
@@ -225,7 +170,7 @@ def fetch_open_meteo_hourly_temperatures(
         if cached and (now - cached[0]) < WEATHER_CACHE_TTL_SECONDS:
             return list(cached[1])
 
-    params = urllib.parse.urlencode(
+    query = urllib.parse.urlencode(
         {
             "latitude": latitude,
             "longitude": longitude,
@@ -235,48 +180,67 @@ def fetch_open_meteo_hourly_temperatures(
             "end_date": date_str,
         }
     )
-    url = f"{OPEN_METEO_URL}?{params}"
+    request_path = f"{OPEN_METEO_PATH}?{query}"
     headers = {
+        "Host": OPEN_METEO_HOST,
         "User-Agent": "TechBharat-LoadForecast/1.1",
         "Accept": "application/json",
         "Connection": "close",
     }
 
+    ips = _resolve_open_meteo_ips()
+    if not ips:
+        raise WeatherAPIError(f"Unable to resolve {OPEN_METEO_HOST}.")
+
+    # Build a candidate list cycling through all resolved IPs so a dead edge IP fails over immediately.
+    candidates = ips + ips
     payload = None
     last_exc: Optional[Exception] = None
-    backoff_seconds = (0.3, 0.8)
 
-    for attempt in range(3):
-        request = urllib.request.Request(url, headers=headers)
+    for idx, ip in enumerate(candidates):
+        conn = None
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-            break
-        except urllib.error.HTTPError as exc:
-            raw_body = exc.read().decode("utf-8", errors="replace")
-            reason = f"HTTP {exc.code}"
+            conn = _SNIHTTPSConnection(OPEN_METEO_HOST, ip, timeout=8.0)
+            conn.request("GET", request_path, headers=headers)
+            response = conn.getresponse()
+            raw_body = response.read().decode("utf-8", errors="replace")
+
+            if response.status == 200:
+                payload = json.loads(raw_body)
+                _LAST_GOOD_IP = ip
+                break
+
+            reason = f"HTTP {response.status}"
             try:
                 err_json = json.loads(raw_body)
                 if isinstance(err_json, dict) and err_json.get("reason"):
                     reason = str(err_json["reason"])
             except json.JSONDecodeError:
                 pass
-            # Retry only transient upstream HTTP errors (429 / 5xx); fail fast on 4xx like bad date range.
-            if exc.code in (429, 500, 502, 503, 504) and attempt < 2:
+
+            if response.status in (429, 500, 502, 503, 504) and idx < len(candidates) - 1:
                 last_exc = WeatherAPIError(f"Open-Meteo returned an error ({reason}).")
-                time.sleep(backoff_seconds[attempt])
+                time.sleep(0.25)
                 continue
-            raise WeatherAPIError(f"Open-Meteo returned an error ({reason}).") from exc
-        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            raise WeatherAPIError(f"Open-Meteo returned an error ({reason}).")
+        except WeatherAPIError:
+            raise
+        except (OSError, TimeoutError, http.client.HTTPException) as exc:
             last_exc = exc
-            if attempt < 2:
-                time.sleep(backoff_seconds[attempt])
+            if idx < len(candidates) - 1:
+                time.sleep(0.15)
                 continue
             raise WeatherAPIError(
                 f"Unable to reach Open-Meteo weather service ({exc})."
             ) from exc
         except json.JSONDecodeError as exc:
             raise WeatherAPIError("Invalid JSON response received from Open-Meteo.") from exc
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     if payload is None:
         raise WeatherAPIError(
@@ -351,13 +315,10 @@ def model_info():
 
 @app.get("/blocks")
 def list_blocks():
-    """Return supported Indian cities and area blocks with accurate coordinates."""
-    block_list = list(LOCATION_BLOCKS.values())
-    cities = list(dict.fromkeys(str(b["city"]) for b in block_list))
+    """Return supported Vizag areas with accurate latitude and longitude coordinates."""
     return {
         "timezone": VIZAG_TIMEZONE,
-        "cities": cities,
-        "blocks": block_list,
+        "blocks": list(VIZAG_BLOCKS.values()),
     }
 
 
@@ -369,12 +330,12 @@ def predict(payload: PredictRequest):
     target_levels = LEVELS if payload.level == "All" else [payload.level]
 
     if payload.level == "Consumer" or (payload.block_id is not None and payload.temperature is None):
-        if not payload.block_id or payload.block_id not in LOCATION_BLOCKS:
+        if not payload.block_id or payload.block_id not in VIZAG_BLOCKS:
             raise HTTPException(
                 status_code=400,
-                detail="Please select a valid city area/block for Consumer-level prediction.",
+                detail="Please select a valid Vizag block for Consumer-level prediction.",
             )
-        block_info = LOCATION_BLOCKS[payload.block_id]
+        block_info = VIZAG_BLOCKS[payload.block_id]
 
         if payload.temperature is None:
             try:

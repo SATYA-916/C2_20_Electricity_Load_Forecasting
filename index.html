@@ -375,13 +375,8 @@
           <input id="dateInput" type="date" required />
         </div>
 
-        <div id="cityField" class="field">
-          <label for="citySelect">City</label>
-          <select id="citySelect"></select>
-        </div>
-
         <div id="blockField" class="field">
-          <label for="blockSelect">Area / Block</label>
+          <label for="blockSelect">Vizag Area / Block</label>
           <select id="blockSelect"></select>
         </div>
 
@@ -424,11 +419,11 @@
   <script>
     const LEVELS = ["Consumer", "DT", "Feeder", "Substation"];
     const FALLBACK_BLOCKS = [
-      { id: "mvp_colony", city: "Visakhapatnam", name: "MVP Colony", latitude: 17.7414, longitude: 83.3387 },
-      { id: "gajuwaka", city: "Visakhapatnam", name: "Gajuwaka", latitude: 17.7000, longitude: 83.2167 },
-      { id: "madhurawada", city: "Visakhapatnam", name: "Madhurawada", latitude: 17.8017, longitude: 83.3533 },
-      { id: "pendurthi", city: "Visakhapatnam", name: "Pendurthi", latitude: 17.8214, longitude: 83.2066 },
-      { id: "bheemunipatnam", city: "Visakhapatnam", name: "Bheemunipatnam", latitude: 17.9075, longitude: 83.4270 },
+      { id: "mvp_colony", name: "MVP Colony", latitude: 17.7414, longitude: 83.3387 },
+      { id: "gajuwaka", name: "Gajuwaka", latitude: 17.7000, longitude: 83.2167 },
+      { id: "madhurawada", name: "Madhurawada", latitude: 17.8017, longitude: 83.3533 },
+      { id: "pendurthi", name: "Pendurthi", latitude: 17.8214, longitude: 83.2066 },
+      { id: "bheemunipatnam", name: "Bheemunipatnam", latitude: 17.9075, longitude: 83.4270 },
     ];
 
     let activeLevel = "Consumer";
@@ -439,8 +434,6 @@
     const modeNote = document.getElementById("modeNote");
     const form = document.getElementById("predictForm");
     const dateInput = document.getElementById("dateInput");
-    const cityField = document.getElementById("cityField");
-    const citySelect = document.getElementById("citySelect");
     const blockField = document.getElementById("blockField");
     const blockSelect = document.getElementById("blockSelect");
     const manualTempField = document.getElementById("manualTempField");
@@ -465,28 +458,13 @@
       }
     }
 
-    function populateCities() {
-      const prevCity = citySelect.value;
-      const cities = [...new Set(blocks.map((b) => b.city || "Visakhapatnam"))];
-      citySelect.innerHTML = cities
-        .map((city) => `<option value="${city}">${city}</option>`)
-        .join("");
-      if (prevCity && cities.includes(prevCity)) {
-        citySelect.value = prevCity;
-      } else if (cities.includes("Visakhapatnam")) {
-        citySelect.value = "Visakhapatnam";
-      }
-      populateBlocksForCity(citySelect.value);
-    }
-
-    function populateBlocksForCity(selectedCity) {
-      const prevBlock = blockSelect.value;
-      const cityBlocks = blocks.filter((b) => (b.city || "Visakhapatnam") === selectedCity);
-      blockSelect.innerHTML = cityBlocks
+    function populateBlocks() {
+      const prev = blockSelect.value;
+      blockSelect.innerHTML = blocks
         .map((b) => `<option value="${b.id}">${b.name}</option>`)
         .join("");
-      if (prevBlock && cityBlocks.some((b) => b.id === prevBlock)) {
-        blockSelect.value = prevBlock;
+      if (prev && blocks.some((b) => b.id === prev)) {
+        blockSelect.value = prev;
       }
     }
 
@@ -500,20 +478,19 @@
           }
         }
       } catch (_) {
-        // Use embedded coordinates if /blocks fetch fails.
+        // Use embedded Vizag coordinates if /blocks fetch fails.
       }
-      populateCities();
+      populateBlocks();
     }
 
     function updateControlVisibility() {
       const isConsumer = activeLevel === "Consumer";
-      cityField.classList.toggle("hidden", !isConsumer);
       blockField.classList.toggle("hidden", !isConsumer);
 
       if (isConsumer && !consumerFallbackMode) {
         manualTempField.classList.add("hidden");
         tempInput.required = false;
-        modeNote.textContent = "Uses 24h Open-Meteo temperatures (Asia/Kolkata) for the selected city area";
+        modeNote.textContent = "Uses 24h Open-Meteo temperatures (Asia/Kolkata) for the selected Vizag block";
       } else if (isConsumer && consumerFallbackMode) {
         manualTempField.classList.remove("hidden");
         tempLabel.textContent = "Fallback Temperature (°C)";
@@ -837,15 +814,6 @@
       runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
     });
 
-    citySelect.addEventListener("change", () => {
-      populateBlocksForCity(citySelect.value);
-      if (activeLevel === "Consumer") {
-        consumerFallbackMode = false;
-        updateControlVisibility();
-        runPrediction(false);
-      }
-    });
-
     blockSelect.addEventListener("change", () => {
       if (activeLevel === "Consumer") {
         consumerFallbackMode = false;
@@ -864,7 +832,7 @@
 
     async function init() {
       dateInput.value = todayInKolkata();
-      populateCities();
+      populateBlocks();
       renderTabs();
       updateControlVisibility();
       await loadBlocks();
