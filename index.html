@@ -706,6 +706,26 @@
       });
     }
 
+    function formatScopeHeading(item, scope) {
+      const unitMap = {
+        Substation: item.asset_count === 1 ? "Substation" : "Substations",
+        Feeder: item.asset_count === 1 ? "Feeder" : "Feeders",
+        DT: item.asset_count === 1 ? "DTR" : "DTRs",
+        Consumer: item.asset_count === 1 ? "Consumer" : "Consumers",
+      };
+      const unitLabel = unitMap[item.level] || (item.asset_count === 1 ? "asset" : "assets");
+      if (scope.scope_type === "discom") {
+        return `Entire DISCOM (${item.asset_count} ${unitLabel})`;
+      }
+      const sel = scope.selected || {};
+      let scopeTitle = item.level;
+      if (sel.consumer_id) scopeTitle = `Consumer ${sel.consumer_id}`;
+      else if (sel.dt_id) scopeTitle = `DTR ${sel.dt_id}`;
+      else if (sel.feeder_id) scopeTitle = `Feeder ${sel.feeder_id}`;
+      else if (sel.substation_id) scopeTitle = `Substation ${sel.substation_id}`;
+      return `${scopeTitle} (${item.asset_count} ${unitLabel})`;
+    }
+
     function renderSummary(data) {
       const temps = data.hourly_temperatures || [];
       const minT = temps.length ? Math.min(...temps).toFixed(1) : data.temperature_C.toFixed(1);
@@ -729,7 +749,7 @@
       metaBar.innerHTML = metaParts.join("");
 
       const cards = data.summary.map((item) => {
-        const countLabel = item.asset_count > 1 ? `${item.asset_count} assets` : "1 asset";
+        const headingText = formatScopeHeading(item, scope);
         const perAssetRow =
           item.asset_count > 1
             ? `
@@ -741,8 +761,12 @@
         return `
           <div class="summary-card">
             <div class="summary-card-head">
-              <span class="level-name">${item.level} (${countLabel})</span>
+              <span class="level-name">${headingText}</span>
               <span class="model-pill">${item.deployment_model}</span>
+            </div>
+            <div class="metric-row">
+              <span>Model</span>
+              <strong>${item.level} (${item.deployment_model})</strong>
             </div>
             <div class="metric-row">
               <span>Total Energy</span>
@@ -1093,11 +1117,33 @@
       runPrediction(false);
     });
 
+    function syncLevelToFilters() {
+      let targetLevel = null;
+      if (consumerFilter.value) {
+        targetLevel = "Consumer";
+      } else if (dtrFilter.value) {
+        targetLevel = "DT";
+      } else if (feederFilter.value) {
+        targetLevel = "Feeder";
+      } else if (substationFilter.value) {
+        targetLevel = "Substation";
+      }
+
+      if (targetLevel && targetLevel !== activeLevel) {
+        activeLevel = targetLevel;
+        consumerFallbackMode = false;
+        weatherAlert.style.display = "none";
+        renderTabs();
+        updateControlVisibility();
+      }
+    }
+
     substationFilter.addEventListener("change", () => {
       feederFilter.value = "";
       dtrFilter.value = "";
       consumerFilter.value = "";
       renderHierarchyFilters();
+      syncLevelToFilters();
       runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
     });
 
@@ -1109,6 +1155,7 @@
       dtrFilter.value = "";
       consumerFilter.value = "";
       renderHierarchyFilters();
+      syncLevelToFilters();
       runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
     });
 
@@ -1121,6 +1168,7 @@
       }
       consumerFilter.value = "";
       renderHierarchyFilters();
+      syncLevelToFilters();
       runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
     });
 
@@ -1136,6 +1184,7 @@
         }
       }
       renderHierarchyFilters();
+      syncLevelToFilters();
       runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
     });
 
