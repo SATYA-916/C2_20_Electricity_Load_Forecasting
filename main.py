@@ -731,10 +731,10 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
     is_discom_scope = scope["scope_type"] == "discom"
 
     for level in target_levels:
-        # Entire DISCOM on a single selected tab always uses the Substation boundary
-        # so its definition and daily total never shift across Substation/Feeder/DT/Consumer tabs,
-        # while the 24-hour curve shape comes from the active level's trained model.
-        boundary_level = "Substation" if (is_discom_scope and payload.level != "All") else level
+        # Predict at each requested level's own boundary and curve shape so switching tabs
+        # shows Substation (2), Feeder (6), DT (18), or Consumer (360) forecasts cleanly,
+        # while daily energy reconciles exactly across +3%, +2%, +1.5% technical losses.
+        boundary_level = level
         boundary_loss_divisor = CUMULATIVE_LOSS_TO_SUB[boundary_level]
         asset_count = int(scope_counts[boundary_level])
 
@@ -807,7 +807,8 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
                 "weights": {lvl: round(w, 6) for lvl, w in RECONCILIATION_WEIGHTS.items()},
                 "loss_to_substation": CUMULATIVE_LOSS_TO_SUB,
                 "raw_unreconciled_discom_kWh": raw_discom_totals,
-                "discom_boundary": "Substation" if (is_discom_scope and payload.level != "All") else "Level",
+                "discom_substation_kWh": round(reconciled_discom_sub_energy, 2),
+                "discom_boundary": "Substation",
             },
             "summary": summary,
             "predictions": predictions,

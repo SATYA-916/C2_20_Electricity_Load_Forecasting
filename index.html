@@ -475,7 +475,7 @@
 
     <section class="card">
       <div class="chart-header">
-        <h2 id="chartTitle" style="font-size: 1.05rem;">24-Hour Entire DISCOM Load Profile &mdash; Substation Boundary</h2>
+        <h2 id="chartTitle" style="font-size: 1.05rem;">24-Hour Substation Load Profile (All 2 Substations)</h2>
         <div id="chartLegend" class="legend"></div>
       </div>
       <div class="chart-wrap">
@@ -485,7 +485,7 @@
 
     <section class="card">
       <div class="chart-header">
-        <h2 id="tableTitle" style="font-size: 1.05rem;">Hourly Breakdown &mdash; Entire DISCOM (Substation Boundary)</h2>
+        <h2 id="tableTitle" style="font-size: 1.05rem;">Hourly Breakdown &mdash; Substation Level (All 2 Substations)</h2>
         <button id="downloadCsvBtn" type="button" class="secondary-btn" disabled>Download CSV</button>
       </div>
       <div class="table-wrap">
@@ -745,7 +745,8 @@
       };
       const unitLabel = unitMap[boundaryLevel] || (item.asset_count === 1 ? "asset" : "assets");
       if (scope.scope_type === "discom") {
-        return `Entire DISCOM (Substation Boundary • ${item.asset_count} ${unitLabel})`;
+        const levelTitle = boundaryLevel === "DT" ? "DT Level" : `${boundaryLevel} Level`;
+        return `${levelTitle} (All ${item.asset_count} ${unitLabel})`;
       }
       const sel = scope.selected || {};
       let scopeTitle = item.level;
@@ -781,7 +782,7 @@
       const metaParts = [
         `<span>Date: <strong>${data.formatted_date}</strong> (${data.day_of_week})</span>`,
         `<span>Day Type: <strong>${data.is_weekend ? "Weekend" : "Weekday"}</strong></span>`,
-        `<span>Scope: <strong>${isDiscom ? "Entire DISCOM (Substation Boundary)" : scope.scope_label}</strong></span>`,
+        `<span>Scope: <strong>${isDiscom ? `${activeLevel} Level (All Assets)` : scope.scope_label}</strong></span>`,
       ];
       if (data.block) {
         const locationLabel = data.block.city ? `${data.block.city} • ${data.block.name}` : data.block.name;
@@ -797,9 +798,7 @@
       const cards = data.summary.map((item) => {
         const headingText = formatScopeHeading(item, scope);
         const boundaryLevel = item.boundary_level || item.level;
-        const modelLabel = isDiscom
-          ? `Substation Boundary (${item.deployment_model})`
-          : `${boundaryLevel} (${item.deployment_model})`;
+        const modelLabel = `${boundaryLevel} (${item.deployment_model})`;
         const perAssetRow =
           item.asset_count > 1
             ? `
@@ -844,6 +843,14 @@
             <strong>${(scope.discom_share * 100).toFixed(2)}%</strong>
           </div>`
           : "";
+      const discomSubTotalRow =
+        data.reconciliation && typeof data.reconciliation.discom_substation_kWh === "number"
+          ? `
+          <div class="metric-row">
+            <span>DISCOM Total (Substation)</span>
+            <strong>${data.reconciliation.discom_substation_kWh.toLocaleString()} kWh</strong>
+          </div>`
+          : "";
       cards.push(`
         <div class="summary-card">
           <div class="summary-card-head">
@@ -855,6 +862,7 @@
             <strong>${scope.scope_label}</strong>
           </div>
           ${discomShareRow}
+          ${discomSubTotalRow}
           <div class="metric-row">
             <span>Substations / Feeders</span>
             <strong>${counts.Substation ?? "-"} / ${counts.Feeder ?? "-"}</strong>
@@ -901,19 +909,25 @@
 
       const isConsumer = activeLevel === "Consumer";
       const isDiscom = !data.scope || data.scope.scope_type === "discom";
-      const scopeLabel = isDiscom ? "Entire DISCOM — Substation Boundary" : data.scope.scope_label;
+      const countForLevel =
+        data.summary && data.summary[0] ? data.summary[0].asset_count : "";
+      const unitMapChart = {
+        Substation: "Substations",
+        Feeder: "Feeders",
+        DT: "DTRs",
+        Consumer: "Consumers",
+      };
+      const scopeLabel = isDiscom
+        ? `All ${countForLevel} ${unitMapChart[activeLevel] || activeLevel}`
+        : data.scope.scope_label;
       const chartLoc = data.block
         ? (data.block.city ? `${data.block.city} • ${data.block.name}` : data.block.name)
         : "";
-      chartTitle.textContent = isDiscom
-        ? (isConsumer
-            ? `24-Hour Entire DISCOM Load & Temperature (Substation Boundary • ${chartLoc})`
-            : "24-Hour Entire DISCOM Load Profile — Substation Boundary")
-        : (isConsumer
-            ? `24-Hour Consumer Load & Temperature (${scopeLabel} • ${chartLoc})`
-            : `24-Hour ${activeLevel} Load Profile (${scopeLabel})`);
+      chartTitle.textContent = isConsumer
+        ? `24-Hour Consumer Load & Temperature (${scopeLabel} • ${chartLoc})`
+        : `24-Hour ${activeLevel} Load Profile (${scopeLabel})`;
 
-      const loadLegendLabel = isDiscom ? "Entire DISCOM Load (kW)" : `${activeLevel} Load (kW)`;
+      const loadLegendLabel = `${activeLevel} Load (kW)`;
       chartLegend.innerHTML = isConsumer
         ? `
           <span class="legend-item"><span class="legend-line load"></span>${loadLegendLabel}</span>
@@ -1020,9 +1034,16 @@
       const peakHour = data.summary[0] ? data.summary[0].peak_hour : -1;
       const isDiscom = !data.scope || data.scope.scope_type === "discom";
       const tempColLabel = activeLevel === "Consumer" ? "Temperature (°C)" : "Average Temperature (°C)";
-      const loadColLabel = isDiscom ? "Entire DISCOM Load (kW)" : `${activeLevel} Load (kW)`;
+      const loadColLabel = `${activeLevel} Load (kW)`;
+      const countForLevel = data.summary[0] ? data.summary[0].asset_count : "";
+      const unitMapTable = {
+        Substation: "Substations",
+        Feeder: "Feeders",
+        DT: "DTRs",
+        Consumer: "Consumers",
+      };
       const scopeDesc = isDiscom
-        ? "Entire DISCOM (Substation Boundary)"
+        ? `${activeLevel} Level (All ${countForLevel} ${unitMapTable[activeLevel] || activeLevel})`
         : `${activeLevel} (${data.scope.scope_label})`;
       tableTitle.textContent = `Hourly Breakdown — ${scopeDesc}`;
 
