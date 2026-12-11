@@ -704,20 +704,24 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
     input_df = build_day_features(payload.date, hourly_temperatures, FEATURES_5)
     target_ts = pd.Timestamp(payload.date)
 
-    # Hierarchical reconciliation across all 4 level models on the Substation boundary:
-    # 1. Convert each level's raw DISCOM forecast to Substation-boundary equivalent using losses:
+    # Hierarchical daily-energy reconciliation across all 4 level models on the Substation boundary:
+    # 1. Convert each level's raw DISCOM energy to Substation-boundary equivalent using losses:
     #    Consumer -> DT (+3%), DT -> Feeder (+2%), Feeder -> Substation (+1.5%).
-    # 2. Combine using validation WAPE^-2 weights from models_5f/deployment_winners.csv
+    # 2. Combine daily totals using validation WAPE^-2 weights from models_5f/deployment_winners.csv
     #    (equal-weight fallback if validation WAPE is unavailable).
-    reconciled_discom_sub = np.zeros(24, dtype=float)
+    # 3. Preserve each level model's own 24-hour curve shape scaled cleanly to the reconciled energy target.
+    raw_discom_curves: Dict[str, np.ndarray] = {}
     raw_discom_totals: Dict[str, float] = {}
+    reconciled_discom_sub_energy = 0.0
     for model_lvl in LEVELS:
         discom_total_assets = int(DISCOM_LEVEL_COUNTS[model_lvl])
         raw_unit = np.clip(MODELS[model_lvl].predict(input_df), 0.0, None)
         raw_discom = raw_unit * discom_total_assets
-        raw_discom_totals[model_lvl] = round(float(np.sum(raw_discom)), 2)
-        reconciled_discom_sub += RECONCILIATION_WEIGHTS[model_lvl] * (
-            raw_discom * CUMULATIVE_LOSS_TO_SUB[model_lvl]
+        raw_sum = float(np.sum(raw_discom))
+        raw_discom_curves[model_lvl] = raw_discom
+        raw_discom_totals[model_lvl] = round(raw_sum, 2)
+        reconciled_discom_sub_energy += RECONCILIATION_WEIGHTS[model_lvl] * (
+            raw_sum * CUMULATIVE_LOSS_TO_SUB[model_lvl]
         )
 
     summary = []
@@ -728,12 +732,19 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
 
     for level in target_levels:
         # Entire DISCOM on a single selected tab always uses the Substation boundary
-        # so its definition and total never shift across Substation/Feeder/DT/Consumer tabs.
+        # so its definition and daily total never shift across Substation/Feeder/DT/Consumer tabs,
+        # while the 24-hour curve shape comes from the active level's trained model.
         boundary_level = "Substation" if (is_discom_scope and payload.level != "All") else level
         boundary_loss_divisor = CUMULATIVE_LOSS_TO_SUB[boundary_level]
         asset_count = int(scope_counts[boundary_level])
 
-        scoped_pred = (reconciled_discom_sub / boundary_loss_divisor) * scope_share
+        target_energy_kwh = (reconciled_discom_sub_energy / boundary_loss_divisor) * scope_share
+        level_curve = raw_discom_curves[level]
+        level_curve_sum = float(np.sum(level_curve))
+        if level_curve_sum > 0.0:
+            scoped_pred = level_curve * (target_energy_kwh / level_curve_sum)
+        else:
+            scoped_pred = np.full(24, target_energy_kwh / 24.0, dtype=float)
         rounded_pred = [round(float(val), 2) for val in scoped_pred]
         hourly_matrix[level] = rounded_pred
         predictions[level] = [
@@ -748,7 +759,7 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
         peak_hour = int(np.argmax(scoped_pred))
         total_energy_kwh = round(float(np.sum(scoped_pred)), 2)
         peak_load_kw = round(float(np.max(scoped_pred)), 2)
-        winner_meta = WINNERS.get(boundary_level, WINNERS.get(level, {}))
+        winner_meta = WINNERS.get(level, {})
         summary.append(
             {
                 "level": level,
