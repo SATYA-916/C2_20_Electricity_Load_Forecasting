@@ -32,6 +32,18 @@ MODEL_FILES = {
     "Substation": "substation_deployment_model.joblib",
 }
 
+# Project technical loss multipliers across hierarchy boundaries (from training pipeline):
+# Consumer -> DT (+3%), DT -> Feeder (+2%), Feeder -> Substation (+1.5%)
+LOSS_CONS_TO_DT = 1.03
+LOSS_DT_TO_FDR = 1.02
+LOSS_FDR_TO_SUB = 1.015
+CUMULATIVE_LOSS_TO_SUB: Dict[str, float] = {
+    "Substation": 1.0,
+    "Feeder": LOSS_FDR_TO_SUB,
+    "DT": LOSS_FDR_TO_SUB * LOSS_DT_TO_FDR,
+    "Consumer": LOSS_FDR_TO_SUB * LOSS_DT_TO_FDR * LOSS_CONS_TO_DT,
+}
+
 VIZAG_TIMEZONE = "Asia/Kolkata"
 OPEN_METEO_HOST = "api.open-meteo.com"
 OPEN_METEO_PATH = "/v1/forecast"
@@ -262,6 +274,29 @@ def load_artifacts():
 
 MODELS, FEATURES_5, WINNERS, DEPLOYMENT_INFO = load_artifacts()
 
+
+def compute_reconciliation_weights(winners: Dict[str, Dict[str, object]]) -> Tuple[Dict[str, float], str]:
+    """Derive cross-level reconciliation weights from validation WAPE in deployment_winners.csv.
+
+    Uses inverse-squared WAPE (1 / WAPE^2) because WAPE is scale-free across hierarchy levels
+    on the common Substation boundary. Falls back to equal weights (0.25) if WAPE is absent.
+    """
+    raw_weights: Dict[str, float] = {}
+    for lvl in LEVELS:
+        wape = winners.get(lvl, {}).get("WAPE")
+        if isinstance(wape, (int, float)) and np.isfinite(float(wape)) and float(wape) > 0.0:
+            raw_weights[lvl] = 1.0 / (float(wape) ** 2)
+
+    if len(raw_weights) == len(LEVELS):
+        total = sum(raw_weights.values())
+        return {lvl: raw_weights[lvl] / total for lvl in LEVELS}, "inverse_wape_squared"
+
+    equal_w = 1.0 / float(len(LEVELS))
+    return {lvl: equal_w for lvl in LEVELS}, "equal_fallback"
+
+
+RECONCILIATION_WEIGHTS, RECONCILIATION_WEIGHT_METHOD = compute_reconciliation_weights(WINNERS)
+
 app = FastAPI(
     title="TechBharat C2-20 Electricity Load Forecasting API",
     description="24-hour electricity load forecasting across Consumer, DT, Feeder, and Substation levels.",
@@ -455,10 +490,20 @@ def health_check():
 
 @app.get("/model-info")
 def model_info():
-    """Return deployment model metadata and evaluation winners per level."""
+    """Return deployment model metadata, evaluation winners, loss factors, and reconciliation weights."""
     return {
         "deployment_info": DEPLOYMENT_INFO,
         "winners": WINNERS,
+        "loss_multipliers": {
+            "consumer_to_dt": LOSS_CONS_TO_DT,
+            "dt_to_feeder": LOSS_DT_TO_FDR,
+            "feeder_to_substation": LOSS_FDR_TO_SUB,
+            "cumulative_to_substation": CUMULATIVE_LOSS_TO_SUB,
+        },
+        "reconciliation": {
+            "method": RECONCILIATION_WEIGHT_METHOD,
+            "weights": {lvl: round(w, 6) for lvl, w in RECONCILIATION_WEIGHTS.items()},
+        },
     }
 
 
@@ -659,17 +704,36 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
     input_df = build_day_features(payload.date, hourly_temperatures, FEATURES_5)
     target_ts = pd.Timestamp(payload.date)
 
+    # Hierarchical reconciliation across all 4 level models on the Substation boundary:
+    # 1. Convert each level's raw DISCOM forecast to Substation-boundary equivalent using losses:
+    #    Consumer -> DT (+3%), DT -> Feeder (+2%), Feeder -> Substation (+1.5%).
+    # 2. Combine using validation WAPE^-2 weights from models_5f/deployment_winners.csv
+    #    (equal-weight fallback if validation WAPE is unavailable).
+    reconciled_discom_sub = np.zeros(24, dtype=float)
+    raw_discom_totals: Dict[str, float] = {}
+    for model_lvl in LEVELS:
+        discom_total_assets = int(DISCOM_LEVEL_COUNTS[model_lvl])
+        raw_unit = np.clip(MODELS[model_lvl].predict(input_df), 0.0, None)
+        raw_discom = raw_unit * discom_total_assets
+        raw_discom_totals[model_lvl] = round(float(np.sum(raw_discom)), 2)
+        reconciled_discom_sub += RECONCILIATION_WEIGHTS[model_lvl] * (
+            raw_discom * CUMULATIVE_LOSS_TO_SUB[model_lvl]
+        )
+
     summary = []
     predictions: Dict[str, List[Dict[str, float]]] = {}
     hourly_matrix: Dict[str, List[float]] = {}
     scope_share = float(scope["discom_share"])
+    is_discom_scope = scope["scope_type"] == "discom"
 
     for level in target_levels:
-        asset_count = int(scope_counts[level])
-        discom_total_assets = int(DISCOM_LEVEL_COUNTS[level])
-        raw_pred = MODELS[level].predict(input_df)
-        per_unit_pred = np.clip(raw_pred, 0.0, None)
-        scoped_pred = per_unit_pred * discom_total_assets * scope_share
+        # Entire DISCOM on a single selected tab always uses the Substation boundary
+        # so its definition and total never shift across Substation/Feeder/DT/Consumer tabs.
+        boundary_level = "Substation" if (is_discom_scope and payload.level != "All") else level
+        boundary_loss_divisor = CUMULATIVE_LOSS_TO_SUB[boundary_level]
+        asset_count = int(scope_counts[boundary_level])
+
+        scoped_pred = (reconciled_discom_sub / boundary_loss_divisor) * scope_share
         rounded_pred = [round(float(val), 2) for val in scoped_pred]
         hourly_matrix[level] = rounded_pred
         predictions[level] = [
@@ -688,7 +752,9 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
         summary.append(
             {
                 "level": level,
-                "deployment_model": winner_meta.get("deployment_model", "Unknown"),
+                "boundary_level": boundary_level,
+                "deployment_model": "Reconciled Ensemble",
+                "base_level_model": winner_meta.get("deployment_model", "Unknown"),
                 "MAE": winner_meta.get("MAE"),
                 "WAPE": winner_meta.get("WAPE"),
                 "asset_count": asset_count,
@@ -726,6 +792,13 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
             "weather_source": weather_source,
             "temperature_C": avg_temp,
             "hourly_temperatures": hourly_temperatures,
+            "reconciliation": {
+                "method": RECONCILIATION_WEIGHT_METHOD,
+                "weights": {lvl: round(w, 6) for lvl, w in RECONCILIATION_WEIGHTS.items()},
+                "loss_to_substation": CUMULATIVE_LOSS_TO_SUB,
+                "raw_unreconciled_discom_kWh": raw_discom_totals,
+                "discom_boundary": "Substation" if (is_discom_scope and payload.level != "All") else "Level",
+            },
             "summary": summary,
             "predictions": predictions,
             "hourly_table": hourly_table,

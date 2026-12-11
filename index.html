@@ -62,6 +62,16 @@
       font-size: 0.9rem;
     }
 
+    .network-notice {
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.32);
+      color: #bae6fd;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 0.84rem;
+      line-height: 1.45;
+    }
+
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -411,9 +421,13 @@
     <header>
       <div>
         <h1>TechBharat C2-20 Electricity Load Forecast</h1>
-        <p>24-hour hierarchical load prediction across Consumer, DT, Feeder, and Substation levels</p>
+        <p>24-hour hierarchical load prediction across Substation, Feeder, DT, and Consumer levels</p>
       </div>
     </header>
+
+    <div id="networkNotice" class="network-notice">
+      <strong>Modelled Network:</strong> Synthetic hierarchical distribution network (2 Substations, 6 Feeders, 18 DTRs, 360 Consumers) trained on baseline load and weather features &mdash; not live operational DISCOM data. Entire DISCOM is reported at the Substation boundary (+3% DT, +2% Feeder, +1.5% Substation technical losses).
+    </div>
 
     <section class="card">
       <div class="level-bar">
@@ -465,6 +479,7 @@
         </div>
       </div>
 
+      <div id="staleNotice" class="alert-box warning"></div>
       <div id="weatherAlert" class="alert-box warning"></div>
       <div id="errorMsg" class="alert-box error"></div>
       <div id="metaBar" class="meta-bar"></div>
@@ -474,7 +489,7 @@
 
     <section class="card">
       <div class="chart-header">
-        <h2 id="chartTitle" style="font-size: 1.05rem;">24-Hour Consumer Load &amp; Temperature</h2>
+        <h2 id="chartTitle" style="font-size: 1.05rem;">24-Hour Entire DISCOM Load Profile &mdash; Substation Boundary</h2>
         <div id="chartLegend" class="legend"></div>
       </div>
       <div class="chart-wrap">
@@ -484,7 +499,7 @@
 
     <section class="card">
       <div class="chart-header">
-        <h2 style="font-size: 1.05rem;">Hourly Breakdown</h2>
+        <h2 id="tableTitle" style="font-size: 1.05rem;">Hourly Breakdown &mdash; Entire DISCOM (Substation Boundary)</h2>
         <button id="downloadCsvBtn" type="button" class="secondary-btn" disabled>Download CSV</button>
       </div>
       <div class="table-wrap">
@@ -497,7 +512,7 @@
   </div>
 
   <script>
-    const LEVELS = ["Consumer", "DT", "Feeder", "Substation"];
+    const LEVELS = ["Substation", "Feeder", "DT", "Consumer"];
     const FALLBACK_BLOCKS = [
       { id: "mvp_colony", name: "MVP Colony", latitude: 17.7414, longitude: 83.3387 },
       { id: "gajuwaka", name: "Gajuwaka", latitude: 17.7000, longitude: 83.2167 },
@@ -506,12 +521,14 @@
       { id: "bheemunipatnam", name: "Bheemunipatnam", latitude: 17.9075, longitude: 83.4270 },
     ];
 
-    let activeLevel = "Consumer";
+    let activeLevel = "Substation";
     let consumerFallbackMode = false;
     let blocks = [...FALLBACK_BLOCKS];
     let lastPrediction = null;
     let minForecastDate = "";
     let hierarchy = buildDefaultHierarchy();
+    let requestSeq = 0;
+    let activeAbortController = null;
 
     const levelTabs = document.getElementById("levelTabs");
     const modeNote = document.getElementById("modeNote");
@@ -528,11 +545,13 @@
     const dtrFilter = document.getElementById("dtrFilter");
     const consumerFilter = document.getElementById("consumerFilter");
     const resetScopeBtn = document.getElementById("resetScopeBtn");
+    const staleNotice = document.getElementById("staleNotice");
     const weatherAlert = document.getElementById("weatherAlert");
     const errorMsg = document.getElementById("errorMsg");
     const metaBar = document.getElementById("metaBar");
     const summaryGrid = document.getElementById("summaryGrid");
     const chartTitle = document.getElementById("chartTitle");
+    const tableTitle = document.getElementById("tableTitle");
     const chartLegend = document.getElementById("chartLegend");
     const loadChart = document.getElementById("loadChart");
     const hourlyHead = document.getElementById("hourlyHead");
@@ -721,23 +740,48 @@
       });
     }
 
+    function getSelectedScopeLevel(scope) {
+      const sel = (scope && scope.selected) || {};
+      if (sel.consumer_id) return "Consumer";
+      if (sel.dt_id) return "DT";
+      if (sel.feeder_id) return "Feeder";
+      if (sel.substation_id) return "Substation";
+      return "DISCOM";
+    }
+
     function formatScopeHeading(item, scope) {
+      const boundaryLevel = item.boundary_level || item.level;
       const unitMap = {
         Substation: item.asset_count === 1 ? "Substation" : "Substations",
         Feeder: item.asset_count === 1 ? "Feeder" : "Feeders",
         DT: item.asset_count === 1 ? "DTR" : "DTRs",
         Consumer: item.asset_count === 1 ? "Consumer" : "Consumers",
       };
-      const unitLabel = unitMap[item.level] || (item.asset_count === 1 ? "asset" : "assets");
+      const unitLabel = unitMap[boundaryLevel] || (item.asset_count === 1 ? "asset" : "assets");
       if (scope.scope_type === "discom") {
-        return `Entire DISCOM (${item.asset_count} ${unitLabel})`;
+        return `Entire DISCOM (Substation Boundary • ${item.asset_count} ${unitLabel})`;
       }
       const sel = scope.selected || {};
       let scopeTitle = item.level;
-      if (sel.consumer_id) scopeTitle = `Consumer ${sel.consumer_id}`;
-      else if (sel.dt_id) scopeTitle = `DTR ${sel.dt_id}`;
-      else if (sel.feeder_id) scopeTitle = `Feeder ${sel.feeder_id}`;
-      else if (sel.substation_id) scopeTitle = `Substation ${sel.substation_id}`;
+      let deepestAsset = "";
+      if (sel.consumer_id) {
+        scopeTitle = `Consumer ${sel.consumer_id}`;
+        deepestAsset = sel.consumer_id;
+      } else if (sel.dt_id) {
+        scopeTitle = `DTR ${sel.dt_id}`;
+        deepestAsset = sel.dt_id;
+      } else if (sel.feeder_id) {
+        scopeTitle = `Feeder ${sel.feeder_id}`;
+        deepestAsset = sel.feeder_id;
+      } else if (sel.substation_id) {
+        scopeTitle = `Substation ${sel.substation_id}`;
+        deepestAsset = sel.substation_id;
+      }
+      const selectedLevel = getSelectedScopeLevel(scope);
+      if (selectedLevel !== boundaryLevel) {
+        const levelTitle = boundaryLevel === "DT" ? "DT Aggregate" : `${boundaryLevel} Aggregate`;
+        return `${levelTitle} — ${deepestAsset} (${item.asset_count} ${unitLabel})`;
+      }
       return `${scopeTitle} (${item.asset_count} ${unitLabel})`;
     }
 
@@ -746,11 +790,12 @@
       const minT = temps.length ? Math.min(...temps).toFixed(1) : data.temperature_C.toFixed(1);
       const maxT = temps.length ? Math.max(...temps).toFixed(1) : data.temperature_C.toFixed(1);
       const scope = data.scope || { scope_label: "Entire DISCOM", scope_type: "discom", counts: {} };
+      const isDiscom = scope.scope_type === "discom";
 
       const metaParts = [
         `<span>Date: <strong>${data.formatted_date}</strong> (${data.day_of_week})</span>`,
         `<span>Day Type: <strong>${data.is_weekend ? "Weekend" : "Weekday"}</strong></span>`,
-        `<span>Scope: <strong>${scope.scope_label}</strong></span>`,
+        `<span>Scope: <strong>${isDiscom ? "Entire DISCOM (Substation Boundary)" : scope.scope_label}</strong></span>`,
       ];
       if (data.block) {
         const locationLabel = data.block.city ? `${data.block.city} • ${data.block.name}` : data.block.name;
@@ -765,6 +810,10 @@
 
       const cards = data.summary.map((item) => {
         const headingText = formatScopeHeading(item, scope);
+        const boundaryLevel = item.boundary_level || item.level;
+        const modelLabel = isDiscom
+          ? "Substation Boundary (Reconciled Ensemble)"
+          : `${boundaryLevel} (${item.deployment_model})`;
         const perAssetRow =
           item.asset_count > 1
             ? `
@@ -777,11 +826,11 @@
           <div class="summary-card">
             <div class="summary-card-head">
               <span class="level-name">${headingText}</span>
-              <span class="model-pill">${item.deployment_model}</span>
+              <span class="model-pill">${isDiscom ? "DISCOM Boundary" : item.deployment_model}</span>
             </div>
             <div class="metric-row">
               <span>Model</span>
-              <strong>${item.level} (${item.deployment_model})</strong>
+              <strong>${modelLabel}</strong>
             </div>
             <div class="metric-row">
               <span>Total Energy</span>
@@ -865,20 +914,26 @@
       if (!series.length) return;
 
       const isConsumer = activeLevel === "Consumer";
-      const scopeLabel = data.scope ? data.scope.scope_label : "Entire DISCOM";
+      const isDiscom = !data.scope || data.scope.scope_type === "discom";
+      const scopeLabel = isDiscom ? "Entire DISCOM — Substation Boundary" : data.scope.scope_label;
       const chartLoc = data.block
         ? (data.block.city ? `${data.block.city} • ${data.block.name}` : data.block.name)
         : "";
-      chartTitle.textContent = isConsumer
-        ? `24-Hour Consumer Load & Temperature (${scopeLabel} • ${chartLoc})`
-        : `24-Hour ${activeLevel} Load Profile (${scopeLabel})`;
+      chartTitle.textContent = isDiscom
+        ? (isConsumer
+            ? `24-Hour Entire DISCOM Load & Temperature (Substation Boundary • ${chartLoc})`
+            : "24-Hour Entire DISCOM Load Profile — Substation Boundary")
+        : (isConsumer
+            ? `24-Hour Consumer Load & Temperature (${scopeLabel} • ${chartLoc})`
+            : `24-Hour ${activeLevel} Load Profile (${scopeLabel})`);
 
+      const loadLegendLabel = isDiscom ? "Entire DISCOM Load (kW)" : `${activeLevel} Load (kW)`;
       chartLegend.innerHTML = isConsumer
         ? `
-          <span class="legend-item"><span class="legend-line load"></span>Consumer Load (kW)</span>
+          <span class="legend-item"><span class="legend-line load"></span>${loadLegendLabel}</span>
           <span class="legend-item"><span class="legend-line temp"></span>Temperature (°C)</span>
         `
-        : `<span class="legend-item"><span class="legend-line load"></span>${activeLevel} Load (kW)</span>`;
+        : `<span class="legend-item"><span class="legend-line load"></span>${loadLegendLabel}</span>`;
 
       const loadVals = series.map((d) => d.predicted_load_kW);
       const maxLoad = Math.max(...loadVals);
@@ -977,13 +1032,19 @@
 
     function renderTable(data) {
       const peakHour = data.summary[0] ? data.summary[0].peak_hour : -1;
+      const isDiscom = !data.scope || data.scope.scope_type === "discom";
       const tempColLabel = activeLevel === "Consumer" ? "Temperature (°C)" : "Average Temperature (°C)";
+      const loadColLabel = isDiscom ? "Entire DISCOM Load (kW)" : `${activeLevel} Load (kW)`;
+      const scopeDesc = isDiscom
+        ? "Entire DISCOM (Substation Boundary)"
+        : `${activeLevel} (${data.scope.scope_label})`;
+      tableTitle.textContent = `Hourly Breakdown — ${scopeDesc}`;
 
       hourlyHead.innerHTML = `
         <tr>
           <th>Hour</th>
           <th>${tempColLabel}</th>
-          <th>${activeLevel} Load (kW)</th>
+          <th>${loadColLabel}</th>
         </tr>
       `;
 
@@ -1013,6 +1074,28 @@
       return "Prediction request failed";
     }
 
+    function markStale(reasonText) {
+      if (!lastPrediction) return;
+      staleNotice.textContent = reasonText || 'Inputs changed — displayed forecast is stale until you click "Predict 24-Hour Load".';
+      staleNotice.style.display = "block";
+    }
+
+    function clearStale() {
+      staleNotice.style.display = "none";
+    }
+
+    function syncDropdownsToResponse(scope) {
+      if (!scope || !scope.selected) return;
+      const sel = scope.selected;
+      substationFilter.value = sel.substation_id || "";
+      renderHierarchyFilters();
+      feederFilter.value = sel.feeder_id || "";
+      renderHierarchyFilters();
+      dtrFilter.value = sel.dt_id || "";
+      renderHierarchyFilters();
+      consumerFilter.value = sel.consumer_id || "";
+    }
+
     async function runPrediction(useFallbackTemp = false) {
       if (!dateInput.value) return;
       const minAllowed = minForecastDate || todayInKolkata();
@@ -1020,8 +1103,15 @@
         errorMsg.textContent = `Forecast date must be today (${minAllowed}) or a future date.`;
         errorMsg.style.display = "block";
         weatherAlert.style.display = "none";
+        clearStale();
         return;
       }
+
+      if (activeAbortController) {
+        activeAbortController.abort();
+      }
+      activeAbortController = new AbortController();
+      const mySeq = ++requestSeq;
 
       errorMsg.style.display = "none";
       if (!useFallbackTemp) {
@@ -1053,9 +1143,12 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
+          signal: activeAbortController.signal,
         });
 
         const payload = await res.json();
+        if (mySeq !== requestSeq) return;
+
         if (!res.ok) {
           if (activeLevel === "Consumer" && payload.weather_error) {
             consumerFallbackMode = true;
@@ -1074,17 +1167,23 @@
           updateControlVisibility();
         }
 
+        clearStale();
         lastPrediction = payload;
         downloadCsvBtn.disabled = false;
+        syncDropdownsToResponse(payload.scope);
         renderSummary(payload);
         renderChart(payload);
         renderTable(payload);
       } catch (err) {
+        if (err && err.name === "AbortError") return;
+        if (mySeq !== requestSeq) return;
         errorMsg.textContent = err.message || "Unable to fetch predictions.";
         errorMsg.style.display = "block";
       } finally {
-        predictBtn.disabled = false;
-        predictBtn.textContent = "Predict 24-Hour Load";
+        if (mySeq === requestSeq) {
+          predictBtn.disabled = false;
+          predictBtn.textContent = "Predict 24-Hour Load";
+        }
       }
     }
 
@@ -1133,12 +1232,28 @@
       }
     });
 
+    dateInput.addEventListener("input", () => {
+      markStale('Forecast date changed — refreshing prediction or click "Predict 24-Hour Load".');
+    });
+
     dateInput.addEventListener("change", () => {
       if (activeLevel === "Consumer") {
         consumerFallbackMode = false;
         updateControlVisibility();
       }
       runPrediction(false);
+    });
+
+    tempInput.addEventListener("input", () => {
+      markStale(`Temperature changed to ${tempInput.value || "?"} °C — results below are stale until you click "Predict 24-Hour Load".`);
+    });
+
+    tempInput.addEventListener("change", () => {
+      const val = parseFloat(tempInput.value);
+      if (!Number.isFinite(val) || val < -60 || val > 70) return;
+      if (activeLevel !== "Consumer" || consumerFallbackMode) {
+        runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
+      }
     });
 
     function syncLevelToFilters() {
@@ -1163,51 +1278,62 @@
     }
 
     substationFilter.addEventListener("change", () => {
+      const chosenSub = substationFilter.value;
       feederFilter.value = "";
       dtrFilter.value = "";
       consumerFilter.value = "";
       renderHierarchyFilters();
+      if (chosenSub) substationFilter.value = chosenSub;
       syncLevelToFilters();
       runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
     });
 
     feederFilter.addEventListener("change", () => {
-      const fdr = hierarchy.feeders.find((f) => f.id === feederFilter.value);
+      const chosenFdr = feederFilter.value;
+      const fdr = hierarchy.feeders.find((f) => f.id === chosenFdr);
       if (fdr) {
         substationFilter.value = fdr.parent_id;
       }
       dtrFilter.value = "";
       consumerFilter.value = "";
       renderHierarchyFilters();
+      if (chosenFdr) feederFilter.value = chosenFdr;
       syncLevelToFilters();
       runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
     });
 
     dtrFilter.addEventListener("change", () => {
-      const dtr = hierarchy.dtrs.find((d) => d.id === dtrFilter.value);
+      const chosenDtr = dtrFilter.value;
+      const dtr = hierarchy.dtrs.find((d) => d.id === chosenDtr);
       if (dtr) {
-        feederFilter.value = dtr.parent_id;
         const fdr = hierarchy.feeders.find((f) => f.id === dtr.parent_id);
         if (fdr) substationFilter.value = fdr.parent_id;
+        renderHierarchyFilters();
+        feederFilter.value = dtr.parent_id;
       }
       consumerFilter.value = "";
       renderHierarchyFilters();
+      if (chosenDtr) dtrFilter.value = chosenDtr;
       syncLevelToFilters();
       runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
     });
 
     consumerFilter.addEventListener("change", () => {
-      const cons = hierarchy.consumers.find((c) => c.id === consumerFilter.value);
+      const chosenCons = consumerFilter.value;
+      const cons = hierarchy.consumers.find((c) => c.id === chosenCons);
       if (cons) {
-        dtrFilter.value = cons.parent_id;
         const dtr = hierarchy.dtrs.find((d) => d.id === cons.parent_id);
         if (dtr) {
-          feederFilter.value = dtr.parent_id;
           const fdr = hierarchy.feeders.find((f) => f.id === dtr.parent_id);
           if (fdr) substationFilter.value = fdr.parent_id;
+          renderHierarchyFilters();
+          feederFilter.value = dtr.parent_id;
         }
+        renderHierarchyFilters();
+        dtrFilter.value = cons.parent_id;
       }
       renderHierarchyFilters();
+      if (chosenCons) consumerFilter.value = chosenCons;
       syncLevelToFilters();
       runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
     });
