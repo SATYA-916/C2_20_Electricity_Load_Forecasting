@@ -62,16 +62,6 @@
       font-size: 0.9rem;
     }
 
-    .network-notice {
-      background: rgba(56, 189, 248, 0.08);
-      border: 1px solid rgba(56, 189, 248, 0.32);
-      color: #bae6fd;
-      border-radius: 10px;
-      padding: 10px 14px;
-      font-size: 0.84rem;
-      line-height: 1.45;
-    }
-
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -424,10 +414,6 @@
         <p>24-hour hierarchical load prediction across Substation, Feeder, DT, and Consumer levels</p>
       </div>
     </header>
-
-    <div id="networkNotice" class="network-notice">
-      <strong>Modelled Network:</strong> Synthetic hierarchical distribution network (2 Substations, 6 Feeders, 18 DTRs, 360 Consumers) trained on baseline load and weather features &mdash; not live operational DISCOM data. Entire DISCOM is reported at the Substation boundary (+3% DT, +2% Feeder, +1.5% Substation technical losses).
-    </div>
 
     <section class="card">
       <div class="level-bar">
