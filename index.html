@@ -115,6 +115,36 @@
       align-items: end;
     }
 
+    .filters-panel {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+
+    .filters-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .filters-title {
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .filters-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      align-items: end;
+    }
+
     .field label {
       display: block;
       font-size: 0.82rem;
@@ -410,6 +440,31 @@
         <button id="predictBtn" class="primary" type="submit">Predict 24-Hour Load</button>
       </form>
 
+      <div class="filters-panel">
+        <div class="filters-header">
+          <span class="filters-title">DISCOM &amp; Asset Filters</span>
+          <button id="resetScopeBtn" type="button" class="secondary-btn">Entire DISCOM (All)</button>
+        </div>
+        <div class="filters-grid">
+          <div class="field">
+            <label for="substationFilter">Substation</label>
+            <select id="substationFilter"></select>
+          </div>
+          <div class="field">
+            <label for="feederFilter">Feeder</label>
+            <select id="feederFilter"></select>
+          </div>
+          <div class="field">
+            <label for="dtrFilter">DTR</label>
+            <select id="dtrFilter"></select>
+          </div>
+          <div class="field">
+            <label for="consumerFilter">Consumer</label>
+            <select id="consumerFilter"></select>
+          </div>
+        </div>
+      </div>
+
       <div id="weatherAlert" class="alert-box warning"></div>
       <div id="errorMsg" class="alert-box error"></div>
       <div id="metaBar" class="meta-bar"></div>
@@ -455,6 +510,8 @@
     let consumerFallbackMode = false;
     let blocks = [...FALLBACK_BLOCKS];
     let lastPrediction = null;
+    let minForecastDate = "";
+    let hierarchy = buildDefaultHierarchy();
 
     const levelTabs = document.getElementById("levelTabs");
     const modeNote = document.getElementById("modeNote");
@@ -466,6 +523,11 @@
     const tempLabel = document.getElementById("tempLabel");
     const tempInput = document.getElementById("tempInput");
     const predictBtn = document.getElementById("predictBtn");
+    const substationFilter = document.getElementById("substationFilter");
+    const feederFilter = document.getElementById("feederFilter");
+    const dtrFilter = document.getElementById("dtrFilter");
+    const consumerFilter = document.getElementById("consumerFilter");
+    const resetScopeBtn = document.getElementById("resetScopeBtn");
     const weatherAlert = document.getElementById("weatherAlert");
     const errorMsg = document.getElementById("errorMsg");
     const metaBar = document.getElementById("metaBar");
@@ -476,6 +538,38 @@
     const hourlyHead = document.getElementById("hourlyHead");
     const hourlyBody = document.getElementById("hourlyBody");
     const downloadCsvBtn = document.getElementById("downloadCsvBtn");
+
+    function buildDefaultHierarchy() {
+      const substations = [1, 2].map((i) => ({
+        id: `SUB_${String(i).padStart(2, "0")}`,
+        name: `Substation ${String(i).padStart(2, "0")}`,
+      }));
+      const feeders = Array.from({ length: 6 }, (_, idx) => {
+        const i = idx + 1;
+        return {
+          id: `FDR_${String(i).padStart(2, "0")}`,
+          name: `Feeder ${String(i).padStart(2, "0")}`,
+          parent_id: `SUB_${String(Math.floor((i - 1) / 3) + 1).padStart(2, "0")}`,
+        };
+      });
+      const dtrs = Array.from({ length: 18 }, (_, idx) => {
+        const i = idx + 1;
+        return {
+          id: `DT_${String(i).padStart(3, "0")}`,
+          name: `DTR ${String(i).padStart(3, "0")}`,
+          parent_id: `FDR_${String(Math.floor((i - 1) / 3) + 1).padStart(2, "0")}`,
+        };
+      });
+      const consumers = Array.from({ length: 360 }, (_, idx) => {
+        const i = idx + 1;
+        return {
+          id: `CONS_${String(i).padStart(4, "0")}`,
+          name: `Consumer ${String(i).padStart(4, "0")}`,
+          parent_id: `DT_${String(Math.floor((i - 1) / 20) + 1).padStart(3, "0")}`,
+        };
+      });
+      return { substations, feeders, dtrs, consumers };
+    }
 
     function todayInKolkata() {
       try {
@@ -503,11 +597,71 @@
           if (Array.isArray(data.blocks) && data.blocks.length) {
             blocks = data.blocks;
           }
+          if (data.today) {
+            minForecastDate = data.today;
+            dateInput.min = data.today;
+            if (!dateInput.value || dateInput.value < data.today) {
+              dateInput.value = data.today;
+            }
+          }
         }
       } catch (_) {
         // Use embedded Vizag coordinates if /blocks fetch fails.
       }
       populateBlocks();
+    }
+
+    async function loadHierarchy() {
+      try {
+        const res = await fetch("/hierarchy");
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.substations) && Array.isArray(data.consumers)) {
+            hierarchy = data;
+          }
+        }
+      } catch (_) {
+        // Use embedded DISCOM hierarchy if /hierarchy fetch fails.
+      }
+      renderHierarchyFilters();
+    }
+
+    function renderSelectOptions(selectEl, allLabel, items, selectedValue) {
+      const opts = [`<option value="">${allLabel}</option>`].concat(
+        items.map((item) => `<option value="${item.id}">${item.name} (${item.id})</option>`)
+      );
+      selectEl.innerHTML = opts.join("");
+      if (selectedValue && items.some((item) => item.id === selectedValue)) {
+        selectEl.value = selectedValue;
+      } else {
+        selectEl.value = "";
+      }
+    }
+
+    function renderHierarchyFilters() {
+      const subId = substationFilter.value;
+      const fdrId = feederFilter.value;
+      const dtrId = dtrFilter.value;
+      const consId = consumerFilter.value;
+
+      renderSelectOptions(substationFilter, "All Substations (Entire DISCOM)", hierarchy.substations, subId);
+
+      const validFeeders = subId
+        ? hierarchy.feeders.filter((f) => f.parent_id === subId)
+        : hierarchy.feeders;
+      renderSelectOptions(feederFilter, "All Feeders", validFeeders, fdrId);
+
+      const activeFdrIds = new Set(validFeeders.map((f) => f.id));
+      const validDtrs = feederFilter.value
+        ? hierarchy.dtrs.filter((d) => d.parent_id === feederFilter.value)
+        : hierarchy.dtrs.filter((d) => activeFdrIds.has(d.parent_id));
+      renderSelectOptions(dtrFilter, "All DTRs", validDtrs, dtrId);
+
+      const activeDtrIds = new Set(validDtrs.map((d) => d.id));
+      const validConsumers = dtrFilter.value
+        ? hierarchy.consumers.filter((c) => c.parent_id === dtrFilter.value)
+        : hierarchy.consumers.filter((c) => activeDtrIds.has(c.parent_id));
+      renderSelectOptions(consumerFilter, "All Consumers", validConsumers, consId);
     }
 
     function updateControlVisibility() {
@@ -525,10 +679,10 @@
         modeNote.textContent = "Fallback mode: manual temperature used because Open-Meteo failed";
       } else {
         manualTempField.classList.remove("hidden");
-        tempLabel.textContent = "Temperature (°C)";
+        tempLabel.textContent = "Average Temperature (°C)";
         tempInput.required = true;
         weatherAlert.style.display = "none";
-        modeNote.textContent = `Manual temperature input for ${activeLevel} level`;
+        modeNote.textContent = `Average temperature input for ${activeLevel} level`;
       }
     }
 
@@ -556,10 +710,12 @@
       const temps = data.hourly_temperatures || [];
       const minT = temps.length ? Math.min(...temps).toFixed(1) : data.temperature_C.toFixed(1);
       const maxT = temps.length ? Math.max(...temps).toFixed(1) : data.temperature_C.toFixed(1);
+      const scope = data.scope || { scope_label: "Entire DISCOM", scope_type: "discom", counts: {} };
 
       const metaParts = [
         `<span>Date: <strong>${data.formatted_date}</strong> (${data.day_of_week})</span>`,
         `<span>Day Type: <strong>${data.is_weekend ? "Weekend" : "Weekday"}</strong></span>`,
+        `<span>Scope: <strong>${scope.scope_label}</strong></span>`,
       ];
       if (data.block) {
         const locationLabel = data.block.city ? `${data.block.city} • ${data.block.name}` : data.block.name;
@@ -568,15 +724,24 @@
         );
         metaParts.push(`<span>Timezone: <strong>${data.timezone || "Asia/Kolkata"}</strong></span>`);
       } else {
-        metaParts.push(`<span>Temperature: <strong>${data.temperature_C.toFixed(1)} °C</strong></span>`);
+        metaParts.push(`<span>Average Temperature: <strong>${data.temperature_C.toFixed(1)} °C</strong></span>`);
       }
       metaBar.innerHTML = metaParts.join("");
 
-      const cards = data.summary.map(
-        (item) => `
+      const cards = data.summary.map((item) => {
+        const countLabel = item.asset_count > 1 ? `${item.asset_count} assets` : "1 asset";
+        const perAssetRow =
+          item.asset_count > 1
+            ? `
+            <div class="metric-row">
+              <span>Per-Asset Avg</span>
+              <strong>${item.per_asset_total_energy_kWh.toLocaleString()} kWh / ${item.per_asset_peak_load_kW.toLocaleString()} kW</strong>
+            </div>`
+            : "";
+        return `
           <div class="summary-card">
             <div class="summary-card-head">
-              <span class="level-name">${item.level}</span>
+              <span class="level-name">${item.level} (${countLabel})</span>
               <span class="model-pill">${item.deployment_model}</span>
             </div>
             <div class="metric-row">
@@ -591,9 +756,32 @@
               <span>Peak Hour</span>
               <strong>${String(item.peak_hour).padStart(2, "0")}:00</strong>
             </div>
+            ${perAssetRow}
           </div>
-        `
-      );
+        `;
+      });
+
+      const counts = scope.counts || {};
+      cards.push(`
+        <div class="summary-card">
+          <div class="summary-card-head">
+            <span class="level-name">Scope At a Glance</span>
+            <span class="model-pill">${scope.scope_type === "discom" ? "DISCOM" : "Asset"}</span>
+          </div>
+          <div class="metric-row">
+            <span>Selected Scope</span>
+            <strong>${scope.scope_label}</strong>
+          </div>
+          <div class="metric-row">
+            <span>Substations / Feeders</span>
+            <strong>${counts.Substation ?? "-"} / ${counts.Feeder ?? "-"}</strong>
+          </div>
+          <div class="metric-row">
+            <span>DTRs / Consumers</span>
+            <strong>${counts.DT ?? "-"} / ${counts.Consumer ?? "-"}</strong>
+          </div>
+        </div>
+      `);
 
       if (data.block) {
         const sourceLabel =
@@ -629,12 +817,13 @@
       if (!series.length) return;
 
       const isConsumer = activeLevel === "Consumer";
+      const scopeLabel = data.scope ? data.scope.scope_label : "Entire DISCOM";
       const chartLoc = data.block
         ? (data.block.city ? `${data.block.city} • ${data.block.name}` : data.block.name)
         : "";
       chartTitle.textContent = isConsumer
-        ? `24-Hour Consumer Load & Temperature (${chartLoc})`
-        : `24-Hour ${activeLevel} Load Profile`;
+        ? `24-Hour Consumer Load & Temperature (${scopeLabel} • ${chartLoc})`
+        : `24-Hour ${activeLevel} Load Profile (${scopeLabel})`;
 
       chartLegend.innerHTML = isConsumer
         ? `
@@ -777,6 +966,14 @@
 
     async function runPrediction(useFallbackTemp = false) {
       if (!dateInput.value) return;
+      const minAllowed = minForecastDate || todayInKolkata();
+      if (dateInput.value < minAllowed) {
+        errorMsg.textContent = `Forecast date must be today (${minAllowed}) or a future date.`;
+        errorMsg.style.display = "block";
+        weatherAlert.style.display = "none";
+        return;
+      }
+
       errorMsg.style.display = "none";
       if (!useFallbackTemp) {
         weatherAlert.style.display = "none";
@@ -788,6 +985,10 @@
         date: dateInput.value,
         level: activeLevel,
       };
+      if (substationFilter.value) body.substation_id = substationFilter.value;
+      if (feederFilter.value) body.feeder_id = feederFilter.value;
+      if (dtrFilter.value) body.dt_id = dtrFilter.value;
+      if (consumerFilter.value) body.consumer_id = consumerFilter.value;
 
       if (activeLevel === "Consumer") {
         body.block_id = blockSelect.value;
@@ -851,9 +1052,15 @@
       if (lastPrediction.weather_source !== "open_meteo") {
         params.set("temperature", String(lastPrediction.temperature_C));
       }
+      const selected = lastPrediction.scope && lastPrediction.scope.selected ? lastPrediction.scope.selected : {};
+      if (selected.substation_id) params.set("substation_id", selected.substation_id);
+      if (selected.feeder_id) params.set("feeder_id", selected.feeder_id);
+      if (selected.dt_id) params.set("dt_id", selected.dt_id);
+      if (selected.consumer_id) params.set("consumer_id", selected.consumer_id);
 
       const blockSlug = lastPrediction.block ? `_${lastPrediction.block.id}` : "";
-      const filename = `forecast_${level.toLowerCase()}${blockSlug}_${lastPrediction.date}.csv`;
+      const scopeSlug = lastPrediction.scope ? `_${lastPrediction.scope.scope_slug}` : "";
+      const filename = `forecast_${level.toLowerCase()}${scopeSlug}${blockSlug}_${lastPrediction.date}.csv`;
       const link = document.createElement("a");
       link.href = `/export-csv?${params.toString()}`;
       link.download = filename;
@@ -881,16 +1088,75 @@
       if (activeLevel === "Consumer") {
         consumerFallbackMode = false;
         updateControlVisibility();
-        runPrediction(false);
       }
+      runPrediction(false);
+    });
+
+    substationFilter.addEventListener("change", () => {
+      feederFilter.value = "";
+      dtrFilter.value = "";
+      consumerFilter.value = "";
+      renderHierarchyFilters();
+      runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
+    });
+
+    feederFilter.addEventListener("change", () => {
+      const fdr = hierarchy.feeders.find((f) => f.id === feederFilter.value);
+      if (fdr) {
+        substationFilter.value = fdr.parent_id;
+      }
+      dtrFilter.value = "";
+      consumerFilter.value = "";
+      renderHierarchyFilters();
+      runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
+    });
+
+    dtrFilter.addEventListener("change", () => {
+      const dtr = hierarchy.dtrs.find((d) => d.id === dtrFilter.value);
+      if (dtr) {
+        feederFilter.value = dtr.parent_id;
+        const fdr = hierarchy.feeders.find((f) => f.id === dtr.parent_id);
+        if (fdr) substationFilter.value = fdr.parent_id;
+      }
+      consumerFilter.value = "";
+      renderHierarchyFilters();
+      runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
+    });
+
+    consumerFilter.addEventListener("change", () => {
+      const cons = hierarchy.consumers.find((c) => c.id === consumerFilter.value);
+      if (cons) {
+        dtrFilter.value = cons.parent_id;
+        const dtr = hierarchy.dtrs.find((d) => d.id === cons.parent_id);
+        if (dtr) {
+          feederFilter.value = dtr.parent_id;
+          const fdr = hierarchy.feeders.find((f) => f.id === dtr.parent_id);
+          if (fdr) substationFilter.value = fdr.parent_id;
+        }
+      }
+      renderHierarchyFilters();
+      runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
+    });
+
+    resetScopeBtn.addEventListener("click", () => {
+      substationFilter.value = "";
+      feederFilter.value = "";
+      dtrFilter.value = "";
+      consumerFilter.value = "";
+      renderHierarchyFilters();
+      runPrediction(activeLevel === "Consumer" && consumerFallbackMode);
     });
 
     async function init() {
-      dateInput.value = todayInKolkata();
+      const todayStr = todayInKolkata();
+      minForecastDate = todayStr;
+      dateInput.min = todayStr;
+      dateInput.value = todayStr;
       populateBlocks();
+      renderHierarchyFilters();
       renderTabs();
       updateControlVisibility();
-      await loadBlocks();
+      await Promise.all([loadBlocks(), loadHierarchy()]);
       runPrediction(false);
     }
 

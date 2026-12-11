@@ -1,5 +1,5 @@
 import csv
-from datetime import date as dt_date
+from datetime import date as dt_date, datetime, timedelta, timezone
 import http.client
 import io
 import json
@@ -11,6 +11,7 @@ import time
 from typing import Dict, List, Literal, Optional, Tuple
 import urllib.error
 import urllib.parse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import joblib
 import numpy as np
@@ -67,6 +68,38 @@ VIZAG_BLOCKS: Dict[str, Dict[str, object]] = {
     },
 }
 
+# DISCOM asset hierarchy matching the training structure:
+# 2 Substations -> 6 Feeders (3/Substation) -> 18 DTRs (3/Feeder) -> 360 Consumers (20/DTR)
+SUBSTATIONS: List[Dict[str, str]] = [
+    {"id": f"SUB_{i:02d}", "name": f"Substation {i:02d}"}
+    for i in range(1, 3)
+]
+FEEDERS: List[Dict[str, str]] = [
+    {"id": f"FDR_{i:02d}", "name": f"Feeder {i:02d}", "parent_id": f"SUB_{(i - 1) // 3 + 1:02d}"}
+    for i in range(1, 7)
+]
+DTRS: List[Dict[str, str]] = [
+    {"id": f"DT_{i:03d}", "name": f"DTR {i:03d}", "parent_id": f"FDR_{(i - 1) // 3 + 1:02d}"}
+    for i in range(1, 19)
+]
+CONSUMERS: List[Dict[str, str]] = [
+    {"id": f"CONS_{i:04d}", "name": f"Consumer {i:04d}", "parent_id": f"DT_{(i - 1) // 20 + 1:03d}"}
+    for i in range(1, 361)
+]
+
+_SUB_MAP = {item["id"]: item for item in SUBSTATIONS}
+_FDR_MAP = {item["id"]: item for item in FEEDERS}
+_DTR_MAP = {item["id"]: item for item in DTRS}
+_CONS_MAP = {item["id"]: item for item in CONSUMERS}
+
+
+def get_ist_today() -> dt_date:
+    """Return today's calendar date in Asia/Kolkata timezone."""
+    try:
+        return datetime.now(ZoneInfo(VIZAG_TIMEZONE)).date()
+    except ZoneInfoNotFoundError:
+        return datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+
 
 class WeatherAPIError(Exception):
     """Raised when Open-Meteo weather data cannot be retrieved or parsed."""
@@ -75,7 +108,7 @@ class WeatherAPIError(Exception):
 class PredictRequest(BaseModel):
     """Input payload for 24-hour hierarchical electricity load forecasting."""
 
-    date: dt_date = Field(..., description="Target forecast date in YYYY-MM-DD format")
+    date: dt_date = Field(..., description="Target forecast date (today or future in YYYY-MM-DD format)")
     level: Literal["Consumer", "DT", "Feeder", "Substation", "All"] = Field(
         default="All",
         description="Target level; Consumer uses Vizag block hourly weather from Open-Meteo",
@@ -88,8 +121,12 @@ class PredictRequest(BaseModel):
         default=None,
         ge=-60.0,
         le=70.0,
-        description="Manual temperature in Celsius (used for non-Consumer levels or Consumer fallback)",
+        description="Average temperature in Celsius (used for DT/Feeder/Substation or Consumer fallback)",
     )
+    substation_id: Optional[str] = Field(default=None, description="Optional Substation filter (e.g. SUB_01)")
+    feeder_id: Optional[str] = Field(default=None, description="Optional Feeder filter (e.g. FDR_01)")
+    dt_id: Optional[str] = Field(default=None, description="Optional DTR filter (e.g. DT_001)")
+    consumer_id: Optional[str] = Field(default=None, description="Optional Consumer filter (e.g. CONS_0001)")
 
 
 def load_artifacts():
@@ -320,12 +357,118 @@ def list_blocks():
     """Return supported Vizag areas with accurate latitude and longitude coordinates."""
     return {
         "timezone": VIZAG_TIMEZONE,
+        "today": get_ist_today().isoformat(),
         "blocks": list(VIZAG_BLOCKS.values()),
     }
 
 
+@app.get("/hierarchy")
+def get_hierarchy():
+    """Return the DISCOM asset hierarchy for Substation, Feeder, DTR, and Consumer filters."""
+    return {
+        "substations": SUBSTATIONS,
+        "feeders": FEEDERS,
+        "dtrs": DTRS,
+        "consumers": CONSUMERS,
+    }
+
+
+def _resolve_scope(
+    substation_id: Optional[str],
+    feeder_id: Optional[str],
+    dt_id: Optional[str],
+    consumer_id: Optional[str],
+) -> Dict[str, object]:
+    """Validate hierarchy filters and compute matching asset counts and scope label."""
+    sub_id = substation_id or None
+    fdr_id = feeder_id or None
+    dtr_id = dt_id or None
+    cons_id = consumer_id or None
+
+    if cons_id is not None:
+        if cons_id not in _CONS_MAP:
+            raise HTTPException(status_code=400, detail=f"Unknown consumer_id: {cons_id}")
+        parent_dt = _CONS_MAP[cons_id]["parent_id"]
+        if dtr_id and dtr_id != parent_dt:
+            raise HTTPException(status_code=400, detail=f"{cons_id} does not belong to {dtr_id}.")
+        dtr_id = parent_dt
+
+    if dtr_id is not None:
+        if dtr_id not in _DTR_MAP:
+            raise HTTPException(status_code=400, detail=f"Unknown dt_id: {dtr_id}")
+        parent_fdr = _DTR_MAP[dtr_id]["parent_id"]
+        if fdr_id and fdr_id != parent_fdr:
+            raise HTTPException(status_code=400, detail=f"{dtr_id} does not belong to {fdr_id}.")
+        fdr_id = parent_fdr
+
+    if fdr_id is not None:
+        if fdr_id not in _FDR_MAP:
+            raise HTTPException(status_code=400, detail=f"Unknown feeder_id: {fdr_id}")
+        parent_sub = _FDR_MAP[fdr_id]["parent_id"]
+        if sub_id and sub_id != parent_sub:
+            raise HTTPException(status_code=400, detail=f"{fdr_id} does not belong to {sub_id}.")
+        sub_id = parent_sub
+
+    if sub_id is not None and sub_id not in _SUB_MAP:
+        raise HTTPException(status_code=400, detail=f"Unknown substation_id: {sub_id}")
+
+    if cons_id:
+        counts = {"Substation": 1, "Feeder": 1, "DT": 1, "Consumer": 1}
+        scope_type = "asset"
+        scope_label = f"{sub_id} / {fdr_id} / {dtr_id} / {cons_id}"
+        scope_slug = cons_id.lower()
+    elif dtr_id:
+        counts = {"Substation": 1, "Feeder": 1, "DT": 1, "Consumer": 20}
+        scope_type = "asset"
+        scope_label = f"{sub_id} / {fdr_id} / {dtr_id}"
+        scope_slug = dtr_id.lower()
+    elif fdr_id:
+        counts = {"Substation": 1, "Feeder": 1, "DT": 3, "Consumer": 60}
+        scope_type = "asset"
+        scope_label = f"{sub_id} / {fdr_id}"
+        scope_slug = fdr_id.lower()
+    elif sub_id:
+        counts = {"Substation": 1, "Feeder": 3, "DT": 9, "Consumer": 180}
+        scope_type = "asset"
+        scope_label = sub_id
+        scope_slug = sub_id.lower()
+    else:
+        counts = {"Substation": 2, "Feeder": 6, "DT": 18, "Consumer": 360}
+        scope_type = "discom"
+        scope_label = "Entire DISCOM"
+        scope_slug = "entire_discom"
+
+    return {
+        "scope_type": scope_type,
+        "scope_label": scope_label,
+        "scope_slug": scope_slug,
+        "selected": {
+            "substation_id": sub_id,
+            "feeder_id": fdr_id,
+            "dt_id": dtr_id,
+            "consumer_id": cons_id,
+        },
+        "counts": counts,
+    }
+
+
 def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]:
-    """Build 24-hour predictions and summary metrics for the requested level(s)."""
+    """Build 24-hour predictions and summary metrics for the requested level(s) and asset scope."""
+    today_ist = get_ist_today()
+    if payload.date < today_ist:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Forecast date must be today ({today_ist.isoformat()}) or a future date.",
+        )
+
+    scope = _resolve_scope(
+        payload.substation_id,
+        payload.feeder_id,
+        payload.dt_id,
+        payload.consumer_id,
+    )
+    scope_counts: Dict[str, int] = scope["counts"]  # type: ignore[assignment]
+
     block_info = None
     weather_source = "manual"
     target_levels = LEVELS if payload.level == "All" else [payload.level]
@@ -363,7 +506,7 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
         if payload.temperature is None:
             raise HTTPException(
                 status_code=422,
-                detail="Manual temperature is required for non-Consumer levels.",
+                detail="Average temperature is required for DT, Feeder, and Substation levels.",
             )
         hourly_temperatures = [round(float(payload.temperature), 2)] * 24
 
@@ -375,9 +518,11 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
     hourly_matrix: Dict[str, List[float]] = {}
 
     for level in target_levels:
+        asset_count = int(scope_counts[level])
         raw_pred = MODELS[level].predict(input_df)
-        clipped_pred = np.clip(raw_pred, 0.0, None)
-        rounded_pred = [round(float(val), 2) for val in clipped_pred]
+        per_asset_pred = np.clip(raw_pred, 0.0, None)
+        scoped_pred = per_asset_pred * asset_count
+        rounded_pred = [round(float(val), 2) for val in scoped_pred]
         hourly_matrix[level] = rounded_pred
         predictions[level] = [
             {
@@ -388,7 +533,7 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
             for hour in range(24)
         ]
 
-        peak_hour = int(np.argmax(clipped_pred))
+        peak_hour = int(np.argmax(scoped_pred))
         winner_meta = WINNERS.get(level, {})
         summary.append(
             {
@@ -396,8 +541,11 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
                 "deployment_model": winner_meta.get("deployment_model", "Unknown"),
                 "MAE": winner_meta.get("MAE"),
                 "WAPE": winner_meta.get("WAPE"),
-                "total_energy_kWh": round(float(np.sum(clipped_pred)), 2),
-                "peak_load_kW": round(float(np.max(clipped_pred)), 2),
+                "asset_count": asset_count,
+                "total_energy_kWh": round(float(np.sum(scoped_pred)), 2),
+                "peak_load_kW": round(float(np.max(scoped_pred)), 2),
+                "per_asset_total_energy_kWh": round(float(np.sum(per_asset_pred)), 2),
+                "per_asset_peak_load_kW": round(float(np.max(per_asset_pred)), 2),
                 "peak_hour": peak_hour,
             }
         )
@@ -422,6 +570,7 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
             "day_of_week": target_ts.strftime("%A"),
             "is_weekend": bool(target_ts.weekday() >= 5),
             "level": payload.level,
+            "scope": scope,
             "block": block_info,
             "timezone": VIZAG_TIMEZONE if block_info else None,
             "weather_source": weather_source,
@@ -436,7 +585,7 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
 
 @app.post("/predict")
 def predict(payload: PredictRequest):
-    """Predict 24-hour load curves using Open-Meteo hourly temperatures for Consumer or manual temperature."""
+    """Predict 24-hour load curves using Open-Meteo hourly temperatures for Consumer or manual average temperature."""
     status_code, result = _generate_forecast(payload)
     if status_code != 200:
         return JSONResponse(status_code=status_code, content=result)
@@ -445,13 +594,26 @@ def predict(payload: PredictRequest):
 
 @app.get("/export-csv")
 def export_csv(
-    date: dt_date = Query(..., description="Target forecast date in YYYY-MM-DD format"),
+    date: dt_date = Query(..., description="Target forecast date (today or future in YYYY-MM-DD format)"),
     level: Literal["Consumer", "DT", "Feeder", "Substation", "All"] = Query(default="Consumer"),
     block_id: Optional[str] = Query(default=None),
     temperature: Optional[float] = Query(default=None, ge=-60.0, le=70.0),
+    substation_id: Optional[str] = Query(default=None),
+    feeder_id: Optional[str] = Query(default=None),
+    dt_id: Optional[str] = Query(default=None),
+    consumer_id: Optional[str] = Query(default=None),
 ):
     """Download the 24-hour forecast table as a CSV attachment."""
-    payload = PredictRequest(date=date, level=level, block_id=block_id, temperature=temperature)
+    payload = PredictRequest(
+        date=date,
+        level=level,
+        block_id=block_id,
+        temperature=temperature,
+        substation_id=substation_id,
+        feeder_id=feeder_id,
+        dt_id=dt_id,
+        consumer_id=consumer_id,
+    )
     status_code, result = _generate_forecast(payload)
     if status_code != 200:
         return JSONResponse(status_code=status_code, content=result)
@@ -461,14 +623,18 @@ def export_csv(
     block_obj = result.get("block")
     block_name = str(block_obj["name"]) if isinstance(block_obj, dict) else "N/A"
     block_slug = f"_{block_obj['id']}" if isinstance(block_obj, dict) else ""
+    scope_obj = result.get("scope", {})
+    scope_label = str(scope_obj.get("scope_label", "Entire DISCOM"))
+    scope_slug = str(scope_obj.get("scope_slug", "entire_discom"))
     weather_source = str(result.get("weather_source", "manual"))
     hourly_rows = result.get("hourly_table", [])
 
     if level == "All":
-        writer.writerow(["date", "hour", "temperature_C", "Consumer_kW", "DT_kW", "Feeder_kW", "Substation_kW", "weather_source"])
+        writer.writerow(["date", "scope", "hour", "temperature_C", "Consumer_kW", "DT_kW", "Feeder_kW", "Substation_kW", "weather_source"])
         for row in hourly_rows:
             writer.writerow([
                 result["date"],
+                scope_label,
                 f"{int(row['hour']):02d}:00",
                 f"{float(row['temperature_C']):.2f}",
                 f"{float(row['Consumer']):.2f}",
@@ -478,11 +644,12 @@ def export_csv(
                 weather_source,
             ])
     else:
-        writer.writerow(["date", "level", "block", "hour", "temperature_C", "predicted_load_kW", "weather_source"])
+        writer.writerow(["date", "level", "scope", "block", "hour", "temperature_C", "predicted_load_kW", "weather_source"])
         for row in hourly_rows:
             writer.writerow([
                 result["date"],
                 level,
+                scope_label,
                 block_name,
                 f"{int(row['hour']):02d}:00",
                 f"{float(row['temperature_C']):.2f}",
@@ -490,7 +657,7 @@ def export_csv(
                 weather_source,
             ])
 
-    filename = f"forecast_{level.lower()}{block_slug}_{result['date']}.csv"
+    filename = f"forecast_{level.lower()}_{scope_slug}{block_slug}_{result['date']}.csv"
     return Response(
         content=output.getvalue(),
         media_type="text/csv; charset=utf-8",
