@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BASE_DIR / "models_5f"
+ASSET_MEANS_PATH = BASE_DIR / "asset_historical_means.csv"
 
 LEVELS = ["Consumer", "DT", "Feeder", "Substation"]
 MODEL_FILES = {
@@ -68,36 +69,138 @@ VIZAG_BLOCKS: Dict[str, Dict[str, object]] = {
     },
 }
 
-# DISCOM asset hierarchy matching the training structure:
+# DISCOM asset hierarchy & historical profile factors loaded from asset_historical_means.csv:
 # 2 Substations -> 6 Feeders (3/Substation) -> 18 DTRs (3/Feeder) -> 360 Consumers (20/DTR)
-DISCOM_TOTAL_CONSUMERS = 360
-DISCOM_LEVEL_COUNTS: Dict[str, int] = {
-    "Substation": 2,
-    "Feeder": 6,
-    "DT": 18,
-    "Consumer": 360,
-}
-SUBSTATIONS: List[Dict[str, str]] = [
-    {"id": f"SUB_{i:02d}", "name": f"Substation {i:02d}"}
-    for i in range(1, 3)
-]
-FEEDERS: List[Dict[str, str]] = [
-    {"id": f"FDR_{i:02d}", "name": f"Feeder {i:02d}", "parent_id": f"SUB_{(i - 1) // 3 + 1:02d}"}
-    for i in range(1, 7)
-]
-DTRS: List[Dict[str, str]] = [
-    {"id": f"DT_{i:03d}", "name": f"DTR {i:03d}", "parent_id": f"FDR_{(i - 1) // 3 + 1:02d}"}
-    for i in range(1, 19)
-]
-CONSUMERS: List[Dict[str, str]] = [
-    {"id": f"CONS_{i:04d}", "name": f"Consumer {i:04d}", "parent_id": f"DT_{(i - 1) // 20 + 1:03d}"}
-    for i in range(1, 361)
-]
+def _format_asset_name(level: str, entity_id: str) -> str:
+    """Return a clean human-readable display label for an asset identifier."""
+    suffix = entity_id.split("_", 1)[1] if "_" in entity_id else entity_id
+    prefix = {"Substation": "Substation", "Feeder": "Feeder", "DT": "DTR", "Consumer": "Consumer"}[level]
+    return f"{prefix} {suffix}"
 
-_SUB_MAP = {item["id"]: item for item in SUBSTATIONS}
-_FDR_MAP = {item["id"]: item for item in FEEDERS}
-_DTR_MAP = {item["id"]: item for item in DTRS}
-_CONS_MAP = {item["id"]: item for item in CONSUMERS}
+
+def load_asset_profiles(
+    csv_path: Path,
+) -> Tuple[
+    List[Dict[str, object]],
+    List[Dict[str, object]],
+    List[Dict[str, object]],
+    List[Dict[str, object]],
+]:
+    """Load historical asset mean loads and derive sibling-normalized hierarchical profile factors."""
+    if not csv_path.exists():
+        raise FileNotFoundError(
+            f"Required historical asset profile file not found: {csv_path}. "
+            "Place asset_historical_means.csv inside techbharat_deployment/."
+        )
+
+    means_df = pd.read_csv(csv_path, keep_default_na=False)
+    required_cols = {"level", "entity_id", "parent_entity_id", "historical_mean_kW"}
+    missing_cols = required_cols - set(means_df.columns)
+    if missing_cols:
+        raise ValueError(f"asset_historical_means.csv missing required columns: {sorted(missing_cols)}")
+
+    by_level: Dict[str, List[Dict[str, object]]] = {
+        "Substation": [],
+        "Feeder": [],
+        "DT": [],
+        "Consumer": [],
+    }
+
+    for _, row in means_df.iterrows():
+        level = str(row["level"]).strip()
+        entity_id = str(row["entity_id"]).strip()
+        parent_id = str(row["parent_entity_id"]).strip()
+        mean_kw = float(row["historical_mean_kW"])
+        if level not in by_level:
+            raise ValueError(f"Unknown level '{level}' in asset_historical_means.csv")
+        if not np.isfinite(mean_kw) or mean_kw <= 0.0:
+            raise ValueError(f"Invalid historical_mean_kW ({mean_kw}) for {entity_id}")
+
+        item: Dict[str, object] = {
+            "id": entity_id,
+            "name": _format_asset_name(level, entity_id),
+            "historical_mean_kW": mean_kw,
+        }
+        if level != "Substation":
+            item["parent_id"] = parent_id
+        by_level[level].append(item)
+
+    for level in by_level:
+        by_level[level].sort(key=lambda item: str(item["id"]))
+
+    substations = by_level["Substation"]
+    feeders = by_level["Feeder"]
+    dtrs = by_level["DT"]
+    consumers = by_level["Consumer"]
+
+    if not substations or not feeders or not dtrs or not consumers:
+        raise ValueError("asset_historical_means.csv must contain assets for Substation, Feeder, DT, and Consumer.")
+
+    level_maps: Dict[str, Dict[str, Dict[str, object]]] = {
+        "Substation": {str(item["id"]): item for item in substations},
+        "Feeder": {str(item["id"]): item for item in feeders},
+        "DT": {str(item["id"]): item for item in dtrs},
+        "Consumer": {str(item["id"]): item for item in consumers},
+    }
+
+    parent_level_map = {
+        "Substation": None,
+        "Feeder": "Substation",
+        "DT": "Feeder",
+        "Consumer": "DT",
+    }
+    total_counts = {lvl: len(items) for lvl, items in by_level.items()}
+
+    for level in ["Substation", "Feeder", "DT", "Consumer"]:
+        parent_level = parent_level_map[level]
+        groups: Dict[str, List[Dict[str, object]]] = {}
+        for item in by_level[level]:
+            parent_key = str(item.get("parent_id", ""))
+            if parent_level is not None and parent_key not in level_maps[parent_level]:
+                raise ValueError(f"{level} {item['id']} references unknown {parent_level} parent '{parent_key}'.")
+            groups.setdefault(parent_key, []).append(item)
+
+        for parent_key, siblings in groups.items():
+            sibling_mean_sum = sum(float(s["historical_mean_kW"]) for s in siblings)
+            sibling_count = len(siblings)
+            parent_discom_share = (
+                1.0
+                if parent_level is None
+                else float(level_maps[parent_level][parent_key]["discom_share"])
+            )
+            for s in siblings:
+                sibling_share = float(s["historical_mean_kW"]) / sibling_mean_sum
+                discom_share = parent_discom_share * sibling_share
+                s["sibling_share"] = sibling_share
+                s["sibling_factor"] = round(sibling_share * sibling_count, 6)
+                s["discom_share"] = discom_share
+                s["profile_factor"] = round(discom_share * total_counts[level], 6)
+
+    return substations, feeders, dtrs, consumers
+
+
+SUBSTATIONS, FEEDERS, DTRS, CONSUMERS = load_asset_profiles(ASSET_MEANS_PATH)
+DISCOM_TOTAL_CONSUMERS = len(CONSUMERS)
+DISCOM_LEVEL_COUNTS: Dict[str, int] = {
+    "Substation": len(SUBSTATIONS),
+    "Feeder": len(FEEDERS),
+    "DT": len(DTRS),
+    "Consumer": len(CONSUMERS),
+}
+
+_SUB_MAP = {str(item["id"]): item for item in SUBSTATIONS}
+_FDR_MAP = {str(item["id"]): item for item in FEEDERS}
+_DTR_MAP = {str(item["id"]): item for item in DTRS}
+_CONS_MAP = {str(item["id"]): item for item in CONSUMERS}
+_CHILD_FEEDERS: Dict[str, List[Dict[str, object]]] = {}
+for _f in FEEDERS:
+    _CHILD_FEEDERS.setdefault(str(_f["parent_id"]), []).append(_f)
+_CHILD_DTRS: Dict[str, List[Dict[str, object]]] = {}
+for _d in DTRS:
+    _CHILD_DTRS.setdefault(str(_d["parent_id"]), []).append(_d)
+_CHILD_CONSUMERS: Dict[str, List[Dict[str, object]]] = {}
+for _c in CONSUMERS:
+    _CHILD_CONSUMERS.setdefault(str(_c["parent_id"]), []).append(_c)
 
 
 def get_ist_today() -> dt_date:
@@ -386,7 +489,7 @@ def _resolve_scope(
     dt_id: Optional[str],
     consumer_id: Optional[str],
 ) -> Dict[str, object]:
-    """Validate hierarchy filters and compute matching asset counts and scope label."""
+    """Validate hierarchy filters and compute dataset-derived profile factors and asset counts."""
     sub_id = substation_id or None
     fdr_id = feeder_id or None
     dtr_id = dt_id or None
@@ -395,7 +498,7 @@ def _resolve_scope(
     if cons_id is not None:
         if cons_id not in _CONS_MAP:
             raise HTTPException(status_code=400, detail=f"Unknown consumer_id: {cons_id}")
-        parent_dt = _CONS_MAP[cons_id]["parent_id"]
+        parent_dt = str(_CONS_MAP[cons_id]["parent_id"])
         if dtr_id and dtr_id != parent_dt:
             raise HTTPException(status_code=400, detail=f"{cons_id} does not belong to {dtr_id}.")
         dtr_id = parent_dt
@@ -403,7 +506,7 @@ def _resolve_scope(
     if dtr_id is not None:
         if dtr_id not in _DTR_MAP:
             raise HTTPException(status_code=400, detail=f"Unknown dt_id: {dtr_id}")
-        parent_fdr = _DTR_MAP[dtr_id]["parent_id"]
+        parent_fdr = str(_DTR_MAP[dtr_id]["parent_id"])
         if fdr_id and fdr_id != parent_fdr:
             raise HTTPException(status_code=400, detail=f"{dtr_id} does not belong to {fdr_id}.")
         fdr_id = parent_fdr
@@ -411,7 +514,7 @@ def _resolve_scope(
     if fdr_id is not None:
         if fdr_id not in _FDR_MAP:
             raise HTTPException(status_code=400, detail=f"Unknown feeder_id: {fdr_id}")
-        parent_sub = _FDR_MAP[fdr_id]["parent_id"]
+        parent_sub = str(_FDR_MAP[fdr_id]["parent_id"])
         if sub_id and sub_id != parent_sub:
             raise HTTPException(status_code=400, detail=f"{fdr_id} does not belong to {sub_id}.")
         sub_id = parent_sub
@@ -420,37 +523,71 @@ def _resolve_scope(
         raise HTTPException(status_code=400, detail=f"Unknown substation_id: {sub_id}")
 
     if cons_id:
+        asset = _CONS_MAP[cons_id]
         counts = {"Substation": 1, "Feeder": 1, "DT": 1, "Consumer": 1}
         scope_type = "asset"
         scope_label = f"{sub_id} / {fdr_id} / {dtr_id} / {cons_id}"
         scope_slug = cons_id.lower()
+        discom_share = float(asset["discom_share"])
+        profile_factor = float(asset["profile_factor"])
+        sibling_factor = float(asset["sibling_factor"])
+        historical_mean_kw = round(float(asset["historical_mean_kW"]), 4)
     elif dtr_id:
-        counts = {"Substation": 1, "Feeder": 1, "DT": 1, "Consumer": 20}
+        asset = _DTR_MAP[dtr_id]
+        cons_count = len(_CHILD_CONSUMERS.get(dtr_id, []))
+        counts = {"Substation": 1, "Feeder": 1, "DT": 1, "Consumer": cons_count}
         scope_type = "asset"
         scope_label = f"{sub_id} / {fdr_id} / {dtr_id}"
         scope_slug = dtr_id.lower()
+        discom_share = float(asset["discom_share"])
+        profile_factor = float(asset["profile_factor"])
+        sibling_factor = float(asset["sibling_factor"])
+        historical_mean_kw = round(float(asset["historical_mean_kW"]), 4)
     elif fdr_id:
-        counts = {"Substation": 1, "Feeder": 1, "DT": 3, "Consumer": 60}
+        asset = _FDR_MAP[fdr_id]
+        child_dtrs = _CHILD_DTRS.get(fdr_id, [])
+        cons_count = sum(len(_CHILD_CONSUMERS.get(str(d["id"]), [])) for d in child_dtrs)
+        counts = {"Substation": 1, "Feeder": 1, "DT": len(child_dtrs), "Consumer": cons_count}
         scope_type = "asset"
         scope_label = f"{sub_id} / {fdr_id}"
         scope_slug = fdr_id.lower()
+        discom_share = float(asset["discom_share"])
+        profile_factor = float(asset["profile_factor"])
+        sibling_factor = float(asset["sibling_factor"])
+        historical_mean_kw = round(float(asset["historical_mean_kW"]), 4)
     elif sub_id:
-        counts = {"Substation": 1, "Feeder": 3, "DT": 9, "Consumer": 180}
+        asset = _SUB_MAP[sub_id]
+        child_fdrs = _CHILD_FEEDERS.get(sub_id, [])
+        child_dtrs = [d for f in child_fdrs for d in _CHILD_DTRS.get(str(f["id"]), [])]
+        cons_count = sum(len(_CHILD_CONSUMERS.get(str(d["id"]), [])) for d in child_dtrs)
+        counts = {"Substation": 1, "Feeder": len(child_fdrs), "DT": len(child_dtrs), "Consumer": cons_count}
         scope_type = "asset"
         scope_label = sub_id
         scope_slug = sub_id.lower()
+        discom_share = float(asset["discom_share"])
+        profile_factor = float(asset["profile_factor"])
+        sibling_factor = float(asset["sibling_factor"])
+        historical_mean_kw = round(float(asset["historical_mean_kW"]), 4)
     else:
-        counts = {"Substation": 2, "Feeder": 6, "DT": 18, "Consumer": 360}
+        counts = dict(DISCOM_LEVEL_COUNTS)
         scope_type = "discom"
         scope_label = "Entire DISCOM"
         scope_slug = "entire_discom"
+        discom_share = 1.0
+        profile_factor = 1.0
+        sibling_factor = 1.0
+        historical_mean_kw = round(sum(float(s["historical_mean_kW"]) for s in SUBSTATIONS), 4)
 
     return {
         "scope_type": scope_type,
         "scope_label": scope_label,
         "scope_slug": scope_slug,
         "consumers_in_scope": counts["Consumer"],
-        "scale_factor": round(counts["Consumer"] / float(DISCOM_TOTAL_CONSUMERS), 6),
+        "scale_factor": round(discom_share, 6),
+        "discom_share": discom_share,
+        "profile_factor": profile_factor,
+        "sibling_factor": sibling_factor,
+        "historical_mean_kW": historical_mean_kw,
         "selected": {
             "substation_id": sub_id,
             "feeder_id": fdr_id,
@@ -525,15 +662,14 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
     summary = []
     predictions: Dict[str, List[Dict[str, float]]] = {}
     hourly_matrix: Dict[str, List[float]] = {}
-    consumers_in_scope = int(scope_counts["Consumer"])
-    scope_factor = consumers_in_scope / float(DISCOM_TOTAL_CONSUMERS)
+    scope_share = float(scope["discom_share"])
 
     for level in target_levels:
         asset_count = int(scope_counts[level])
         discom_total_assets = int(DISCOM_LEVEL_COUNTS[level])
         raw_pred = MODELS[level].predict(input_df)
         per_unit_pred = np.clip(raw_pred, 0.0, None)
-        scoped_pred = per_unit_pred * discom_total_assets * scope_factor
+        scoped_pred = per_unit_pred * discom_total_assets * scope_share
         rounded_pred = [round(float(val), 2) for val in scoped_pred]
         hourly_matrix[level] = rounded_pred
         predictions[level] = [

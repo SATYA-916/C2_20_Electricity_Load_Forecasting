@@ -786,6 +786,22 @@
       });
 
       const counts = scope.counts || {};
+      const profileFactorRow =
+        typeof scope.profile_factor === "number"
+          ? `
+          <div class="metric-row">
+            <span>Profile Factor</span>
+            <strong>${scope.profile_factor.toFixed(4)}x</strong>
+          </div>`
+          : "";
+      const discomShareRow =
+        typeof scope.discom_share === "number"
+          ? `
+          <div class="metric-row">
+            <span>DISCOM Share</span>
+            <strong>${(scope.discom_share * 100).toFixed(2)}%</strong>
+          </div>`
+          : "";
       cards.push(`
         <div class="summary-card">
           <div class="summary-card-head">
@@ -796,6 +812,8 @@
             <span>Selected Scope</span>
             <strong>${scope.scope_label}</strong>
           </div>
+          ${profileFactorRow}
+          ${discomShareRow}
           <div class="metric-row">
             <span>Substations / Feeders</span>
             <strong>${counts.Substation ?? "-"} / ${counts.Feeder ?? "-"}</strong>

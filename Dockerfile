@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py index.html ./
+COPY main.py index.html asset_historical_means.csv ./
 COPY models_5f/ ./models_5f/
 
 EXPOSE 8000
