@@ -70,6 +70,13 @@ VIZAG_BLOCKS: Dict[str, Dict[str, object]] = {
 
 # DISCOM asset hierarchy matching the training structure:
 # 2 Substations -> 6 Feeders (3/Substation) -> 18 DTRs (3/Feeder) -> 360 Consumers (20/DTR)
+DISCOM_TOTAL_CONSUMERS = 360
+DISCOM_LEVEL_COUNTS: Dict[str, int] = {
+    "Substation": 2,
+    "Feeder": 6,
+    "DT": 18,
+    "Consumer": 360,
+}
 SUBSTATIONS: List[Dict[str, str]] = [
     {"id": f"SUB_{i:02d}", "name": f"Substation {i:02d}"}
     for i in range(1, 3)
@@ -442,6 +449,8 @@ def _resolve_scope(
         "scope_type": scope_type,
         "scope_label": scope_label,
         "scope_slug": scope_slug,
+        "consumers_in_scope": counts["Consumer"],
+        "scale_factor": round(counts["Consumer"] / float(DISCOM_TOTAL_CONSUMERS), 6),
         "selected": {
             "substation_id": sub_id,
             "feeder_id": fdr_id,
@@ -516,12 +525,15 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
     summary = []
     predictions: Dict[str, List[Dict[str, float]]] = {}
     hourly_matrix: Dict[str, List[float]] = {}
+    consumers_in_scope = int(scope_counts["Consumer"])
+    scope_factor = consumers_in_scope / float(DISCOM_TOTAL_CONSUMERS)
 
     for level in target_levels:
         asset_count = int(scope_counts[level])
+        discom_total_assets = int(DISCOM_LEVEL_COUNTS[level])
         raw_pred = MODELS[level].predict(input_df)
-        per_asset_pred = np.clip(raw_pred, 0.0, None)
-        scoped_pred = per_asset_pred * asset_count
+        per_unit_pred = np.clip(raw_pred, 0.0, None)
+        scoped_pred = per_unit_pred * discom_total_assets * scope_factor
         rounded_pred = [round(float(val), 2) for val in scoped_pred]
         hourly_matrix[level] = rounded_pred
         predictions[level] = [
@@ -534,6 +546,8 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
         ]
 
         peak_hour = int(np.argmax(scoped_pred))
+        total_energy_kwh = round(float(np.sum(scoped_pred)), 2)
+        peak_load_kw = round(float(np.max(scoped_pred)), 2)
         winner_meta = WINNERS.get(level, {})
         summary.append(
             {
@@ -542,10 +556,10 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
                 "MAE": winner_meta.get("MAE"),
                 "WAPE": winner_meta.get("WAPE"),
                 "asset_count": asset_count,
-                "total_energy_kWh": round(float(np.sum(scoped_pred)), 2),
-                "peak_load_kW": round(float(np.max(scoped_pred)), 2),
-                "per_asset_total_energy_kWh": round(float(np.sum(per_asset_pred)), 2),
-                "per_asset_peak_load_kW": round(float(np.max(per_asset_pred)), 2),
+                "total_energy_kWh": total_energy_kwh,
+                "peak_load_kW": peak_load_kw,
+                "per_asset_total_energy_kWh": round(total_energy_kwh / max(asset_count, 1), 2),
+                "per_asset_peak_load_kW": round(peak_load_kw / max(asset_count, 1), 2),
                 "peak_hour": peak_hour,
             }
         )

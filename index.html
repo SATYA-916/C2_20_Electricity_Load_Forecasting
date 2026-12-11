@@ -929,11 +929,12 @@
 
     function renderTable(data) {
       const peakHour = data.summary[0] ? data.summary[0].peak_hour : -1;
+      const tempColLabel = activeLevel === "Consumer" ? "Temperature (°C)" : "Average Temperature (°C)";
 
       hourlyHead.innerHTML = `
         <tr>
           <th>Hour</th>
-          <th>Temperature (°C)</th>
+          <th>${tempColLabel}</th>
           <th>${activeLevel} Load (kW)</th>
         </tr>
       `;
