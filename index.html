@@ -812,7 +812,7 @@
         const headingText = formatScopeHeading(item, scope);
         const boundaryLevel = item.boundary_level || item.level;
         const modelLabel = isDiscom
-          ? "Substation Boundary (Reconciled Ensemble)"
+          ? `Substation Boundary (${item.deployment_model})`
           : `${boundaryLevel} (${item.deployment_model})`;
         const perAssetRow =
           item.asset_count > 1
@@ -826,7 +826,7 @@
           <div class="summary-card">
             <div class="summary-card-head">
               <span class="level-name">${headingText}</span>
-              <span class="model-pill">${isDiscom ? "DISCOM Boundary" : item.deployment_model}</span>
+              <span class="model-pill">${item.deployment_model}</span>
             </div>
             <div class="metric-row">
               <span>Model</span>

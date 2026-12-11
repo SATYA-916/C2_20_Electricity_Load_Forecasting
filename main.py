@@ -748,13 +748,12 @@ def _generate_forecast(payload: PredictRequest) -> Tuple[int, Dict[str, object]]
         peak_hour = int(np.argmax(scoped_pred))
         total_energy_kwh = round(float(np.sum(scoped_pred)), 2)
         peak_load_kw = round(float(np.max(scoped_pred)), 2)
-        winner_meta = WINNERS.get(level, {})
+        winner_meta = WINNERS.get(boundary_level, WINNERS.get(level, {}))
         summary.append(
             {
                 "level": level,
                 "boundary_level": boundary_level,
-                "deployment_model": "Reconciled Ensemble",
-                "base_level_model": winner_meta.get("deployment_model", "Unknown"),
+                "deployment_model": winner_meta.get("deployment_model", "Unknown"),
                 "MAE": winner_meta.get("MAE"),
                 "WAPE": winner_meta.get("WAPE"),
                 "asset_count": asset_count,
