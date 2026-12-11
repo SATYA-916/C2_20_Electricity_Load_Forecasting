@@ -691,17 +691,11 @@
       }
     }
 
-    function syncFiltersToTab(level) {
-      if (level === "Substation") {
-        feederFilter.value = "";
-        dtrFilter.value = "";
-        consumerFilter.value = "";
-      } else if (level === "Feeder") {
-        dtrFilter.value = "";
-        consumerFilter.value = "";
-      } else if (level === "DT") {
-        consumerFilter.value = "";
-      }
+    function syncFiltersToTab() {
+      substationFilter.value = "";
+      feederFilter.value = "";
+      dtrFilter.value = "";
+      consumerFilter.value = "";
       renderHierarchyFilters();
     }
 
@@ -717,7 +711,7 @@
           activeLevel = level;
           consumerFallbackMode = false;
           weatherAlert.style.display = "none";
-          syncFiltersToTab(level);
+          syncFiltersToTab();
           renderTabs();
           updateControlVisibility();
           runPrediction();
